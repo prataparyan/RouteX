@@ -49,3 +49,12 @@ export interface RouteResult extends SolverResult {
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+// Great-circle distance used for both graph weights and vehicle interpolation.
+export function meters([a, b]: Point, [c, d]: Point) {
+  const r = Math.PI / 180;
+  const h =
+    Math.sin(((a - c) * r) / 2) ** 2 +
+    Math.cos(a * r) * Math.cos(c * r) * Math.sin(((b - d) * r) / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(h));
+}

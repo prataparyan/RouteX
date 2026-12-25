@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { solve, requireInput as check } from './runtime.ts';
 import {
   isRecord,
-  type Point,
+  meters,
   type RouteResult,
   type SolverResult,
   type Stop,
@@ -17,13 +17,6 @@ const {
   roads,
   bounds: [[south, west], [north, east]],
 } = map;
-function meters([a, b]: Point, [c, d]: Point) {
-  const r = Math.PI / 180;
-  const h =
-    Math.sin(((a - c) * r) / 2) ** 2 +
-    Math.cos(a * r) * Math.cos(c * r) * Math.sin(((b - d) * r) / 2) ** 2;
-  return 12742000 * Math.asin(Math.sqrt(h));
-}
 const edges: string[] = [],
   out: number[][] = points.map(() => []),
   back: number[][] = points.map(() => []);

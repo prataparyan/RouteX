@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { isRecord, routeEndpoint, type RouteRequest, type RouteResult } from '../shared.ts';
 
 export interface Trip extends RouteRequest {
@@ -115,7 +115,7 @@ interface RequestState {
 }
 
 export function useResult(payload: RouteRequest) {
-  const body = JSON.stringify(payload);
+  const body = useMemo(() => JSON.stringify(payload), [payload]);
   const [state, set] = useState<RequestState>({ loading: true });
   // Validate an edit before replacing the last usable data. Retain that response
   // for the next render so a save only invokes the native solver once.

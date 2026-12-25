@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, useMemo, useRef, useEffect, type FormEvent, type ReactNode } from 'react';
 import type { Feature, LineString, Point } from 'geojson';
 import type { RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
 import { createRoot } from 'react-dom/client';
@@ -22,7 +22,14 @@ import {
   Upload,
   Warehouse,
   X,
-  Waypoints,
+  Play,
+  FastForward,
+  Moon,
+  Sun,
+  Repeat2,
+  MoveRight,
+  MapPinPlus,
+  ArrowUpRight,
   TrendingDown,
   MapPinned,
 } from 'lucide-react';
@@ -41,18 +48,11 @@ import {
   type Trip,
 } from './utils.ts';
 import StreetMap from './StreetMap.tsx';
+import SimulationPanel, { eta, km, money } from './SimulationPanel.tsx';
+import { usePlayback } from './usePlayback.ts';
 import './style.css';
 
-const km = (n: number) => (n / 1000).toFixed(2) + ' km';
 const dist = (n: number) => (n < 1000 ? Math.round(n) + ' m' : km(n));
-const money = (n: number) => '₹' + n.toFixed(1);
-const eta = (n: number) => {
-  const t = Math.round(n);
-  return (
-    [Math.floor(t / 60) % 24, t % 60].map((x) => String(x).padStart(2, '0')).join(':') +
-    (t >= 1440 ? ' +' + Math.floor(t / 1440) + 'd' : '')
-  );
-};
 const number = (s: string) => (String(s ?? '').trim() ? Number(s) : NaN);
 const toStops = (rows: StopRow[]): Stop[] =>
   rows.map((r) => ({ name: r.name, lat: number(r.lat), lng: number(r.lng) }));
@@ -70,7 +70,7 @@ const headings: Record<Modal['kind'], string> = {
   import: 'Import stops',
   reset: 'Start a route',
   export: 'Export route',
-  compare: 'Route comparison',
+  compare: 'Algorithm comparison',
 };
 const exportsList = [
   ['route', 'Itinerary CSV'],
@@ -113,16 +113,57 @@ function Dialog({
 }
 function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const [data, setData, saved] = useStore('routex-' + geo.date, defaults);
-  const [mode, setMode] = useState<RouteMode>('optimized'),
-    [modal, show] = useState<Modal | null>(null),
+  const [compact, collapse] = useState(false);
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem('routex-theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    try {
+      localStorage.setItem('routex-theme', dark ? 'dark' : 'light');
+    } catch {
+      /* Theme still works for this session. */
+    }
+  }, [dark]);
+  const [modal, show] = useState<Modal | null>(null),
     [hover, highlight] = useState<number | null>(null),
     [adding, place] = useState(false);
   const [previous, remember] = useState<Trip | null>(null),
     [problem, fail] = useState(''),
     [busy, working] = useState(false);
   const { stops, loop, speed, efficiency, price, service, start } = data;
-  const { result, error, retry, loading, prepare } = useResult({ stops, loop });
+  const request = useMemo(() => ({ stops, loop }), [stops, loop]);
+  const { result, error, retry, loading, prepare } = useResult(request);
+  const playback = usePlayback(result, geo, data, !!modal || adding || busy);
+  const {
+    player: { mode, auto },
+    frame,
+  } = playback;
   const route = result?.[mode];
+  function run(target: RouteMode, compare = false) {
+    place(false);
+    collapse(false);
+    playback.start(target, compare);
+  }
+  const delivered = frame?.delivered ?? 0;
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (playback.player.phase === 'finished') collapse(false);
+  }, [playback.player.phase]);
+  useEffect(() => {
+    const list = listRef.current;
+    if (list && playback.player.phase === 'ready') list.scrollTop = 0;
+    const target = list?.querySelector<HTMLElement>('.upcoming');
+    if (list && target && list.scrollHeight > list.clientHeight) {
+      const y = target.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      if (y < 0 || y + target.offsetHeight > list.clientHeight)
+        list.scrollTop += y - list.clientHeight / 2;
+    }
+  }, [delivered, mode, playback.player.phase]);
   const optimized = mode === 'optimized';
   const count = stops.length - 1;
   const delta = (result?.original.meters || 0) - (result?.optimized.meters || 0);
@@ -140,24 +181,22 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const edit = (index: number) => open({ kind: 'edit', point: stops[index], index });
   const time = start.split(':').map(Number);
   const startMinutes = time[0] * 60 + time[1];
-  let elapsed = 0;
-  const journey =
-    result && route
-      ? route.order.map((i, pos) => {
-          const leg = route.legs[pos - 1];
-          elapsed += ((leg?.meters || 0) * 0.06) / speed;
-          const entry = {
+  const { timeline } = playback;
+  const elapsed = (timeline?.seconds ?? 0) / 60;
+  const journey = useMemo(
+    () =>
+      result && route && timeline
+        ? route.order.map((i, pos) => ({
             ...stops[i],
             index: i,
             position: pos,
-            distance: leg?.meters || 0,
-            arrival: eta(startMinutes + elapsed),
+            distance: route.legs[pos - 1]?.meters ?? 0,
+            arrival: eta(startMinutes + (timeline.legs[pos - 1]?.arrival ?? 0) / 60),
             offset: result.snapped[i].offset,
-          };
-          if (i !== 0) elapsed += service;
-          return entry;
-        })
-      : [];
+          }))
+        : [],
+    [result, route, timeline, stops, startMinutes],
+  );
   async function commit(next: Trip, view: RouteMode = mode) {
     working(true);
     try {
@@ -165,7 +204,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         await prepare({ stops: next.stops, loop: next.loop });
       remember(data);
       setData(next);
-      setMode(view);
+      playback.reset(view);
+      collapse(false);
       highlight(null);
       close();
     } catch (err) {
@@ -274,6 +314,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               title="Undo last change"
               aria-label="Undo last change"
               onClick={() => {
+                playback.reset();
                 setData(previous);
                 remember(null);
                 place(false);
@@ -289,16 +330,23 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           >
             <RotateCcw />
           </button>
-          <button onClick={() => open({ kind: 'settings' })} aria-label="Trip settings">
-            <SlidersHorizontal />
-            <span>Settings</span>
+          <button
+            onClick={() => setDark(!dark)}
+            aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={dark ? 'Light mode' : 'Dark mode'}
+          >
+            {dark ? <Sun /> : <Moon />}
           </button>
-          <button onClick={() => open({ kind: 'import' })} aria-label="Import CSV">
+          <button
+            className="outline"
+            onClick={() => open({ kind: 'import' })}
+            aria-label="Import CSV"
+          >
             <Upload />
             <span>Import CSV</span>
           </button>
           <button
-            className="lime"
+            className="primary"
             onClick={() => open({ kind: 'export' })}
             aria-label="Export route"
             disabled={!route}
@@ -308,33 +356,47 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           </button>
         </div>
       </nav>
-      <main>
+      <main className={mode}>
         <aside>
           <header>
             <div>
               <h1>
                 Route stops <em>{count}</em>
               </h1>
-              <p>
-                {loop ? 'Round trip' : 'One way'} · Depart {start}
-              </p>
             </div>
             <button className="outline" onClick={add} disabled={count >= 50}>
               {adding ? <X /> : <Plus />}
               {adding ? 'Cancel' : 'Add stop'}
             </button>
           </header>
-          <div className="list">
+          <button
+            className="settings"
+            onClick={() => open({ kind: 'settings' })}
+            aria-label="Trip settings"
+            title="Trip settings"
+          >
+            <Clock3 /> {start} <i /> {loop ? <Repeat2 /> : <MoveRight />}{' '}
+            {loop ? 'Round trip' : 'One way'} <SlidersHorizontal />
+          </button>
+          <div className="list" ref={listRef}>
             {journey.map((s, pos) => (
               <div
                 key={s.position}
-                className={'stop ' + (hover === s.index ? 'highlighted' : '')}
+                className={
+                  'stop ' +
+                  (hover === s.index ? 'highlighted ' : '') +
+                  (pos && pos <= delivered
+                    ? 'completed'
+                    : frame?.leg && pos === delivered + 1
+                      ? 'upcoming'
+                      : '')
+                }
                 onMouseEnter={() => highlight(s.index)}
                 onMouseLeave={() => highlight(null)}
               >
                 <button className="entry" onClick={() => edit(s.index)}>
                   <div className={'number ' + (!s.index ? 'warehouse' : '')}>
-                    {!s.index ? <Warehouse /> : pos}
+                    {!s.index ? <Warehouse /> : pos <= delivered ? <Check /> : pos}
                   </div>
                   <div className="detail">
                     <strong>{!s.index && pos ? 'Return to hub' : s.name}</strong>
@@ -377,14 +439,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             {loading && <p role="status">Computing paths…</p>}
           </div>
           <div className="bottom">
-            <button
-              className="primary"
-              disabled={!route}
-              onClick={() => (optimized ? open({ kind: 'compare' }) : setMode('optimized'))}
-            >
-              {optimized ? <ChartNoAxesColumn /> : <Waypoints />}
-              {optimized ? 'Compare routes' : 'Optimize route'}
-              <ArrowRight />
+            <button className="primary" disabled={!route} onClick={() => open({ kind: 'compare' })}>
+              <ChartNoAxesColumn /> Compare algorithms <ArrowRight />
             </button>
             <p>
               {optimized
@@ -397,47 +453,91 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         </aside>
         <section className="workspace">
           <div className="canvas">
-            <StreetMap
-              geo={geo}
-              result={result}
-              stops={stops}
-              mode={mode}
-              hot={hover}
-              select={edit}
-              add={({ lat, lng }) => open({ kind: 'new', point: { lat, lng, name: '' } })}
-              adding={adding}
-            />
-            <div className="switch">
-              <button className={optimized ? 'active' : ''} onClick={() => setMode('optimized')}>
-                <Waypoints /> Optimized
-              </button>
-              <button className={!optimized ? 'active' : ''} onClick={() => setMode('original')}>
-                Original
-              </button>
+            <div className="mapArea">
+              <StreetMap
+                geo={geo}
+                dark={dark}
+                timeline={playback.timeline}
+                frame={frame}
+                running={playback.running}
+                compact={compact}
+                result={result}
+                stops={stops}
+                mode={mode}
+                hot={hover}
+                select={edit}
+                add={({ lat, lng }) => open({ kind: 'new', point: { lat, lng, name: '' } })}
+                adding={adding}
+              />
+              <div className="switch">
+                <div>
+                  {(['original', 'optimized'] as const).map((target) => (
+                    <button
+                      key={target}
+                      disabled={!route || !count}
+                      className={target === mode ? 'active' : ''}
+                      aria-pressed={target === mode}
+                      onClick={() => run(target)}
+                      title={'Play ' + target + ' route'}
+                    >
+                      <Play fill="currentColor" />
+                      {target === 'optimized' ? 'Optimized' : 'Original'}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  disabled={!route || !count}
+                  className={'auto' + (auto ? ' comparing' : '')}
+                  aria-pressed={auto}
+                  onClick={() => run('original', true)}
+                >
+                  <FastForward fill="currentColor" /> Auto Compare
+                </button>
+              </div>
+              {adding ? (
+                <button className="hint" onClick={() => place(false)}>
+                  <MapPin />
+                  Select a point on the map <X />
+                </button>
+              ) : (
+                <button
+                  disabled={count >= 50}
+                  className="onmap"
+                  title="Add stop on map"
+                  aria-label="Add stop on map"
+                  onClick={add}
+                >
+                  <MapPinPlus />
+                </button>
+              )}
+              {!adding && route && !!count && (
+                <div className="legend">
+                  <i />
+                  {optimized ? 'Optimized' : 'Original'}
+                  {frame && (
+                    <>
+                      <i />
+                      Travelled
+                    </>
+                  )}
+                </div>
+              )}
             </div>
-            {adding ? (
-              <button className="hint" onClick={() => place(false)}>
-                <MapPin />
-                Select a point on the map <X />
-              </button>
-            ) : (
-              <button
-                disabled={count >= 50}
-                className="onmap"
-                title="Add stop on map"
-                aria-label="Add stop on map"
-                onClick={add}
-              >
-                <Plus />
-                <MapPin />
-              </button>
+            {!adding && result && (
+              <SimulationPanel
+                playback={playback}
+                result={result}
+                startMinutes={startMinutes}
+                compact={compact}
+                collapse={() => collapse(!compact)}
+              />
             )}
           </div>
           <div className="metrics">
             <div>
               <span>
                 <Route />
-                Distance
+                Total distance
               </span>
               <b>{route ? km(route.meters) : '—'}</b>
             </div>
@@ -451,17 +551,17 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             <div>
               <span>
                 <Fuel />
-                Fuel cost
+                Est. fuel cost
               </span>
               <b>{route ? money(fuel(route.meters)) : '—'}</b>
             </div>
             <button onClick={() => open({ kind: 'compare' })} disabled={!route}>
               <span>
                 <TrendingDown />
-                {optimized ? 'Distance saved' : 'Potential saving'}
+                {optimized ? 'Distance saved' : 'Possible saving'}
               </span>
               <b>
-                {savedPct.toFixed(1)}% <small>{km(delta)}</small>
+                {savedPct.toFixed(1)}% <ArrowUpRight />
               </b>
             </button>
           </div>
@@ -612,12 +712,13 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               </p>
               <button
                 className="primary"
+                disabled={!count}
                 onClick={() => {
-                  setMode(optimized ? 'original' : 'optimized');
+                  if (count) run(optimized ? 'original' : 'optimized');
                   close();
                 }}
               >
-                View {optimized ? 'original' : 'optimized'} route <ArrowRight />
+                Simulate {optimized ? 'original' : 'optimized'} route <ArrowRight />
               </button>
             </>
           )}

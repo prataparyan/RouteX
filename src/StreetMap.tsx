@@ -2,16 +2,17 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import type { Point, RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
 import 'leaflet/dist/leaflet.css';
+import type { Frame, Timeline } from './simulation.ts';
 import { Crosshair, Plus, Minus } from 'lucide-react';
 
-function drawStreets(map: L.Map, geo: StreetData) {
+function drawStreets(map: L.Map, geo: StreetData, dark: boolean) {
   map.createPane('streetNames').style.zIndex = '370';
   const renderer = L.canvas({ padding: 0.4, pane: 'tilePane' });
   const opts = { renderer, interactive: false };
   for (const [water, path] of geo.areas) {
     L.polygon(path, {
       ...opts,
-      fillColor: water ? '#a9d9ed' : '#c3dfb9',
+      fillColor: water ? (dark ? '#16446a' : '#a3dafa') : dark ? '#1e4940' : '#bce5c6',
       fillOpacity: 0.9,
       stroke: false,
     }).addTo(map);
@@ -23,8 +24,11 @@ function drawStreets(map: L.Map, geo: StreetData) {
     const sizes = [3.8, 6, 8];
     const draw = (color: string, width: number) =>
       lines.push([L.polyline(pts, { ...opts, color, weight: width }).addTo(map), width]);
-    if (tier > 0) draw('#dfdfd7', sizes[tier] + 1.8);
-    draw(tier === 2 ? '#fff4c5' : '#fffefa', sizes[tier]);
+    if (tier > 0) draw(dark ? '#18243b' : '#d3dce7', sizes[tier] + 1.8);
+    draw(
+      dark ? ['#35445b', '#42516a', '#53617a'][tier] : tier === 2 ? '#fff9e1' : '#ffffff',
+      sizes[tier],
+    );
     if (name && tier) {
       const a = pts[0],
         b = pts[pts.length - 1],
@@ -63,7 +67,7 @@ function drawStreets(map: L.Map, geo: StreetData) {
     for (const [mark, area] of [...names].reverse()) {
       const p = map.latLngToLayerPoint(mark.getLatLng());
       const hidden =
-        (!area && zoom < 14.9) ||
+        (!area && zoom < 14.55) ||
         occupied.some((o) => Math.abs(p.x - o.x) < 145 && Math.abs(p.y - o.y) < 52);
       mark.setOpacity(hidden ? 0 : 1);
       if (!hidden) occupied.push(p);
@@ -94,6 +98,11 @@ interface StreetMapProps {
   adding: boolean;
   hot: number | null;
   mode: RouteMode;
+  dark: boolean;
+  timeline?: Timeline;
+  frame?: Frame;
+  running: boolean;
+  compact: boolean;
 }
 
 export default function StreetMap({
@@ -105,12 +114,28 @@ export default function StreetMap({
   adding,
   hot,
   mode,
+  dark,
+  timeline,
+  frame,
+  running,
+  compact,
 }: StreetMapProps) {
   const div = useRef<HTMLDivElement>(null),
     instance = useRef<L.Map | null>(null),
     actions = useRef({ add, select, adding }),
     fit = useRef(() => {}),
     pins = useRef<{ marker: L.Marker; position: number; i: number }[]>([]);
+  const motion = useRef<{
+    van: L.Marker;
+    remainder: L.Polyline;
+    flow: L.Polyline;
+    segment: L.Polyline;
+    vertex: number;
+    angle: number;
+  } | null>(null);
+  const delivered = frame?.delivered ?? 0;
+  const active = !!frame;
+  const finished = frame?.progress === 1;
   actions.current = { add, select, adding };
   useEffect(() => {
     if (!div.current) return;
@@ -118,15 +143,15 @@ export default function StreetMap({
       zoomControl: false,
       zoomSnap: 0.1,
       zoomDelta: 0.5,
-      minZoom: 14.4,
+      minZoom: 12.5,
       maxZoom: 18.5,
-      maxBounds: L.latLngBounds(geo.bounds).pad(0.1),
+      maxBounds: L.latLngBounds(geo.bounds).pad(1.25),
       maxBoundsViscosity: 0.95,
       attributionControl: false,
     });
     instance.current = map;
     map.fitBounds(geo.bounds);
-    drawStreets(map, geo);
+    drawStreets(map, geo, dark);
     map.on('click', (e) => {
       if (actions.current.adding) actions.current.add(e.latlng);
     });
@@ -140,18 +165,42 @@ export default function StreetMap({
       map.remove();
       instance.current = null;
     };
-  }, [geo]);
+  }, [geo, dark]);
   useEffect(() => {
     const map = instance.current;
-    if (!map || !result) return;
+    if (!map || !result || !timeline) return;
     const route = result[mode],
       snapped = result.snapped;
     const group = L.layerGroup().addTo(map);
-    const lines = route.legs.map((l) => l.path.map((id) => geo.points[id]));
-    const stroke = mode === 'optimized' ? '#5148e6' : '#cf6741';
-    const opts: L.PolylineOptions = { interactive: false, lineCap: 'round', lineJoin: 'round' };
-    L.polyline(lines, { ...opts, color: 'white', weight: 9, opacity: 0.94 }).addTo(group);
-    L.polyline(lines, { ...opts, color: stroke, weight: 5.5 }).addTo(group);
+    const { path } = timeline;
+    const opts: L.PolylineOptions = {
+      interactive: false,
+      lineCap: 'round',
+      lineJoin: 'round',
+      smoothFactor: 0.3,
+    };
+    const line = (points: Point[], color: string, weight: number, className = '') =>
+      L.polyline(points, { ...opts, color, weight, className }).addTo(group);
+    if (path.length > 1) {
+      line(path, 'var(--casing)', 10);
+      line(path, 'var(--traveled)', 6);
+    }
+    const remainder = line(path, 'var(--route)', 6, 'remaining');
+    const segment = line([], 'var(--route)', 6);
+    const flow = line(path, '#ffffff', 2.5, 'flow');
+    const van = L.marker(path[0] ?? geo.points[snapped[0].node], {
+      interactive: false,
+      keyboard: false,
+      zIndexOffset: 2000,
+      icon: L.divIcon({
+        className: 'vehicle',
+        iconSize: [28, 42],
+        iconAnchor: [14, 21],
+        html: '<img alt="" src="/van.svg" />',
+      }),
+    });
+    if (active && !finished && path.length) van.addTo(group);
+    motion.current = { van, remainder, flow, segment, vertex: -1, angle: 0 };
     pins.current = [];
     for (const [position, i] of route.order.entries()) {
       if (position && i === 0) continue;
@@ -168,10 +217,15 @@ export default function StreetMap({
       pins.current.push({ marker, position, i });
     }
     fit.current = () => {
-      const bounds = L.latLngBounds([...lines.flat(), ...snapped.map((s) => geo.points[s.node])]);
+      const bounds = L.latLngBounds([...path, ...snapped.map((s) => geo.points[s.node])]);
+      const width = map.getSize().x;
+      const docked = width < 700;
+      // Leave the complete route clear of the dashboard and zoom controls.
+      const side = docked || !timeline.drops ? 62 : compact ? 205 : 357;
+      const small = width < 480;
       map.fitBounds(bounds, {
-        paddingTopLeft: [48, 88],
-        paddingBottomRight: [48, 72],
+        paddingTopLeft: [small ? 28 : 42, small ? 75 : 90],
+        paddingBottomRight: [side, docked ? 65 : 80],
         maxZoom: 16.7,
         animate: false,
       });
@@ -179,19 +233,49 @@ export default function StreetMap({
     fit.current();
     return () => {
       group.remove();
+      motion.current = null;
       pins.current = [];
       fit.current = () => {};
     };
-  }, [geo, result, stops, mode]);
+  }, [geo, result, stops, mode, dark, timeline, active, finished, compact]);
+  useEffect(() => {
+    const layers = motion.current,
+      position = frame?.position;
+    if (!layers || !position || !timeline) return;
+    const { point, angle, vertex } = position;
+    const { path } = timeline;
+    if (layers.vertex !== vertex) {
+      const remaining = path.slice(vertex + 1);
+      layers.remainder.setLatLngs(remaining);
+      layers.flow.setLatLngs(remaining);
+      layers.vertex = vertex;
+    }
+    layers.segment.setLatLngs(!finished && path[vertex + 1] ? [point, path[vertex + 1]] : []);
+    layers.van.setLatLng(point);
+    const el = layers.van.getElement();
+    if (el) {
+      layers.angle += ((((angle - layers.angle) % 360) + 540) % 360) - 180;
+      el.style.setProperty('--heading', layers.angle + 'deg');
+    }
+  }, [frame, timeline, dark, compact, finished]);
   useEffect(() => {
     for (const { marker, position, i } of pins.current) {
       marker.setIcon(pin(position, hot === i));
       marker.setZIndexOffset(hot === i ? 1000 : 0);
+      const pinEl = marker.getElement()?.firstElementChild;
+      pinEl?.classList.toggle('done', !!i && position <= delivered);
+      pinEl?.classList.toggle('nextPin', !!i && active && position === delivered + 1);
     }
-  }, [hot, result, mode]);
+  }, [hot, result, mode, delivered, active, finished, dark, compact, timeline, stops]);
   return (
     <>
-      <div className={'map ' + (adding ? 'placing' : '')} ref={div} aria-label="Delivery map" />
+      <div
+        className={
+          'map ' + (adding ? 'placing ' : '') + (running && !frame?.serving ? 'moving' : '')
+        }
+        ref={div}
+        aria-label="Delivery map"
+      />
       <div className="zoombar">
         <button aria-label="Fit route" title="Fit route" onClick={() => fit.current()}>
           <Crosshair />
