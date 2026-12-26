@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { RouteMode, RouteResult, StreetData } from '../shared.ts';
+import type { Scenario } from './dispatch.ts';
 import type { Trip } from './utils.ts';
 import { advance, initialPlayer, makeTimeline, play, sample, type Rate } from './simulation.ts';
 
@@ -10,10 +11,11 @@ export function usePlayback(
   blocked: boolean,
 ) {
   const [player, set] = useState(initialPlayer);
+  const [scenario, update] = useState<Scenario>();
   const { mode, phase, rate } = player;
   const timeline = useMemo(
-    () => result && makeTimeline(result[mode], geo.points, trip),
-    [mode, result, geo, trip],
+    () => scenario?.timeline ?? (result && makeTimeline(result[mode], geo.points, trip)),
+    [mode, result, geo, trip, scenario],
   );
   const running = phase === 'playing' && !blocked;
   useEffect(() => {
@@ -42,13 +44,31 @@ export function usePlayback(
   const frame = timeline && phase !== 'ready' ? sample(timeline, player.elapsed) : undefined;
   return {
     player,
+    scenario,
+    reroute: (next: Scenario) => {
+      update(next);
+      set((old) => ({
+        ...old,
+        auto: false,
+        mode: 'optimized',
+        finished: {},
+        elapsed: Math.min(old.elapsed, next.timeline.seconds),
+        phase: old.elapsed >= next.timeline.seconds ? 'finished' : old.phase,
+      }));
+    },
     timeline,
     frame,
     running,
-    start: (target: RouteMode, auto = false) => set((old) => play(old, target, auto)),
+    start: (target: RouteMode, auto = false) => {
+      update(undefined);
+      set((old) => play(old, target, auto));
+    },
     toggle: () => set((old) => ({ ...old, phase: old.phase === 'playing' ? 'paused' : 'playing' })),
     setRate: (rate: Rate) => set((old) => ({ ...old, rate })),
-    reset: (target = mode) => set({ ...initialPlayer, rate, mode: target }),
+    reset: (target = mode) => {
+      update(undefined);
+      set({ ...initialPlayer, rate, mode: target });
+    },
   };
 }
 export type Playback = ReturnType<typeof usePlayback>;

@@ -23,6 +23,7 @@ export interface Stop {
 export interface RouteRequest {
   stops: Stop[];
   loop: boolean;
+  dispatch?: Dispatch;
 }
 
 export type RouteMode = 'original' | 'optimized';
@@ -31,7 +32,7 @@ export interface Route {
   meters: number;
   // Order indexes the requested stops. Each leg's path indexes the street graph.
   order: number[];
-  legs: { meters: number; path: number[] }[];
+  legs: { meters: number; path: number[]; costs?: EdgeCost[] }[];
 }
 
 export interface SolverResult {
@@ -43,6 +44,7 @@ export interface SolverResult {
 }
 
 export interface RouteResult extends SolverResult {
+  rerouted?: boolean;
   snapped: { node: number; offset: number }[];
 }
 
@@ -57,4 +59,20 @@ export function meters([a, b]: Point, [c, d]: Point) {
     Math.sin(((a - c) * r) / 2) ** 2 +
     Math.cos(a * r) * Math.cos(c * r) * Math.sin(((b - d) * r) / 2) ** 2;
   return 12742000 * Math.asin(Math.sqrt(h));
+}
+
+export interface Disruption {
+  road: number;
+  kind: 'block' | 'traffic';
+}
+export interface Dispatch {
+  // Finish the current edge, then start planning from this junction.
+  origin: number;
+  priority: number;
+  disruptions: Disruption[];
+}
+export interface EdgeCost {
+  meters: number;
+  // Effective distance at normal speed. Traffic increases this, not mileage.
+  weight: number;
 }

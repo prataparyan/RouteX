@@ -107,6 +107,44 @@ export function snap(input: unknown) {
   return { node: id, offset: Math.round(best) };
 }
 const network = edges.join('\n');
+
+function dispatchGraph(value: unknown, count: number) {
+  check(isRecord(value), 'Invalid dispatch request.');
+  const { origin, priority, disruptions } = value;
+  check(typeof origin === 'number' && main.includes(origin), 'Choose a connected start junction.');
+  check(
+    typeof priority === 'number' && Number.isInteger(priority) && priority >= 0 && priority < count,
+    'Invalid priority queue.',
+  );
+  check(Array.isArray(disruptions) && disruptions.length <= roads.length, 'Invalid road events.');
+  const rules = new Map<string, 'block' | 'traffic'>();
+  for (const item of disruptions) {
+    check(
+      isRecord(item) &&
+        typeof item.road === 'number' &&
+        Number.isInteger(item.road) &&
+        roads[item.road] &&
+        (item.kind === 'block' || item.kind === 'traffic'),
+      'Invalid road event.',
+    );
+    const ids = roads[item.road][1];
+    for (let j = 1; j < ids.length; j++) {
+      for (const key of [ids[j - 1] + ' ' + ids[j], ids[j] + ' ' + ids[j - 1]]) {
+        if (rules.get(key) !== 'block') rules.set(key, item.kind);
+      }
+    }
+  }
+  const adjusted: string[] = [];
+  for (const edge of edges) {
+    const sep = edge.lastIndexOf(' '),
+      key = edge.slice(0, sep);
+    const rule = rules.get(key);
+    if (rule !== 'block')
+      adjusted.push(rule === 'traffic' ? key + ' ' + Number(edge.slice(sep + 1)) * 4 : edge);
+  }
+  return { origin, priority, rules, network: adjusted.join('\n'), size: adjusted.length };
+}
+
 export async function plan(body: unknown): Promise<RouteResult> {
   check(isRecord(body), 'Expected a JSON object.');
   const { stops, loop } = body;
@@ -116,14 +154,45 @@ export async function plan(body: unknown): Promise<RouteResult> {
   );
   check(typeof loop === 'boolean', 'Choose whether to return to the depot.');
   const snapped = stops.map(snap);
+  const live = body.dispatch === undefined ? null : dispatchGraph(body.dispatch, stops.length);
+  const ids = snapped.map((s) => s.node);
+  if (live) ids[0] = live.origin;
   const input =
-    [points.length, edges.length, stops.length, Number(loop)].join(' ') +
-    '\n' +
-    network +
-    '\n' +
-    snapped.map((s) => s.node).join(' ') +
-    '\n';
-  const routes: SolverResult = JSON.parse(await solve(input));
+    [
+      [points.length, live?.size ?? edges.length, stops.length, Number(loop)].join(' '),
+      live?.network ?? network,
+      ids.join(' '),
+      ...(live ? [[snapped[0].node, live.priority].join(' ')] : []),
+    ].join('\n') + '\n';
+  let routes: SolverResult;
+  try {
+    routes = JSON.parse(await solve(input));
+  } catch (error) {
+    check(
+      !(live && isRecord(error) && error.code === 2),
+      'This change leaves a required road connection unreachable. Choose another road or stop. The previous route is still active.',
+    );
+    throw error;
+  }
+  if (live) {
+    // Native costs represent travel time in equivalent free-flow metres.
+    // Recover physical distances for the odometer and fuel estimates.
+    for (const route of [routes.original, routes.optimized]) {
+      for (const leg of route.legs) {
+        leg.costs = leg.path.slice(1).map((b, i) => {
+          const a = leg.path[i];
+          const length = Number(meters(points[a], points[b]).toFixed(4));
+          return {
+            meters: length,
+            weight: length * (live.rules.get(a + ' ' + b) === 'traffic' ? 4 : 1),
+          };
+        });
+        leg.meters = leg.costs.reduce((sum, e) => sum + e.meters, 0);
+      }
+      route.meters = route.legs.reduce((sum, l) => sum + l.meters, 0);
+    }
+    return { ...routes, snapped, rerouted: true };
+  }
   return { ...routes, snapped };
 }
 export const info = { nodes: points.length, connected: main.length, edges: edges.length };

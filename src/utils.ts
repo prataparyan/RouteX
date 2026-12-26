@@ -89,7 +89,7 @@ export function useStore(key: string, defaults: Trip) {
   }, [key, data]);
   return [data, set, saved] as const;
 }
-async function request(body: string, signal?: AbortSignal): Promise<RouteResult> {
+export async function request(body: string, signal?: AbortSignal): Promise<RouteResult> {
   const res = await fetch(routeEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

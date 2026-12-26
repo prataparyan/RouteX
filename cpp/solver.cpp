@@ -136,31 +136,53 @@ int main(){
     }
     Path nodes(k);
     for(int& u:nodes)if(!(cin>>u)||u<0||u>=n)return 1;
+    // A live trip can start away from its depot. Fixed urgent stops form
+    // a prefix. Only the suffix after the final priority stop is optimized.
+    int depot=nodes[0], fixed_count=0;
+    if(cin>>depot){
+        if(!(cin>>fixed_count)||depot<0||depot>=n||fixed_count<0||fixed_count>=k)return 1;
+    }else depot=nodes[0];
     Matrix d(k,vector<double>(k));
     vector<Path> parent(k);
     for(int i=0;i<k;i++){
         auto cost=dijkstra(graph,nodes[i],parent[i]);
         for(int j=0;j<k;j++){
-            d[i][j]=cost[nodes[j]];
-            if(!isfinite(d[i][j]))return 2;
+            d[i][j]=cost[j==0?depot:nodes[j]];
+            // Only require paths the constrained solver can actually use.
+            const bool needed=i<fixed_count ? j==i+1 :
+                (j>fixed_count || (j==0 && loop));
+            if(needed && !isfinite(d[i][j]))return 2;
         }
     }
-    Path original(k);
-    iota(original.begin(),original.end(),0);
-    const Path greedy=nearest(d);
-    Path heuristic=two_opt(greedy,d,loop);
-    Path fallback=two_opt(original,d,loop);
+    const int size=k-fixed_count;
+    Matrix tail(size,vector<double>(size));
+    for(int i=0;i<size;i++)
+        for(int j=0;j<size;j++)
+            tail[i][j]=d[i+fixed_count][j==0?0:j+fixed_count];
+    Path base(size);
+    iota(base.begin(),base.end(),0);
+    auto expand=[&](const Path& suffix){
+        Path p(fixed_count);
+        iota(p.begin(),p.end(),0);
+        for(int v:suffix)p.push_back(fixed_count+v);
+        return p;
+    };
+    const Path original=expand(base);
+    const Path seed=nearest(tail);
+    const Path greedy=expand(seed);
+    Path heuristic=expand(two_opt(seed,tail,loop));
+    Path fallback=expand(two_opt(base,tail,loop));
     if(length(fallback,d,loop)<length(heuristic,d,loop))heuristic=fallback;
-    const Path best=k<=13?exact(d,loop):heuristic;
+    const Path best=size<=13?expand(exact(tail,loop)):heuristic;
     auto emit=[&](Path p){
         cout<<"{\"meters\":"<<length(p,d,loop)<<",\"order\":";
-        if(loop && p.size()>1)p.push_back(0);
+        if(loop && (p.size()>1 || nodes[0]!=depot))p.push_back(0);
         array_json(p);
         cout<<",\"legs\":[";
         for(size_t i=1;i<p.size();i++){
             int from=p[i-1],to=p[i];
             Path segment;
-            for(int v=nodes[to];v!=-1;v=parent[from][v])segment.push_back(v);
+            for(int v=(to==0?depot:nodes[to]);v!=-1;v=parent[from][v])segment.push_back(v);
             reverse(segment.begin(),segment.end());
             if(i>1)cout<<',';
             cout<<"{\"meters\":"<<d[from][to]<<",\"path\":";
@@ -169,7 +191,7 @@ int main(){
         }
         cout<<"]}";
     };
-    cout<<"{\"exact\":"<<(k<=13?"true":"false")<<",\"nearestMeters\":"<<length(greedy,d,loop)
+    cout<<"{\"exact\":"<<(size<=13?"true":"false")<<",\"nearestMeters\":"<<length(greedy,d,loop)
         <<",\"twoOptMeters\":"<<length(heuristic,d,loop)<<",\"original\":";
     emit(original);
     cout<<",\"optimized\":";

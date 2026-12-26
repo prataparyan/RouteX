@@ -37,6 +37,7 @@ import Papa from 'papaparse';
 import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/space-grotesk';
 import {
+  request as postRoute,
   useDialog,
   useResult,
   useStore,
@@ -48,15 +49,21 @@ import {
   type Trip,
 } from './utils.ts';
 import StreetMap from './StreetMap.tsx';
-import SimulationPanel, { eta, km, money } from './SimulationPanel.tsx';
+import SimulationPanel from './SimulationPanel.tsx';
+import { eta, km, money } from './format.ts';
 import { usePlayback } from './usePlayback.ts';
 import './style.css';
+import { EventForm, EventHistory, type Selection, timeDelta } from './EventForm.tsx';
+import { dispatch, closestRoad, upcomingRoads, type Incident, type Snapshot } from './dispatch.ts';
+import './events.css';
 
 const dist = (n: number) => (n < 1000 ? Math.round(n) + ' m' : km(n));
 const number = (s: string) => (String(s ?? '').trim() ? Number(s) : NaN);
 const toStops = (rows: StopRow[]): Stop[] =>
   rows.map((r) => ({ name: r.name, lat: number(r.lat), lng: number(r.lng) }));
 type Modal =
+  | { kind: 'inject'; selected?: Selection }
+  | { kind: 'history' }
   | { kind: 'edit'; point: Stop; index: number }
   | { kind: 'new'; point: Stop }
   | { kind: 'settings' }
@@ -64,6 +71,8 @@ type Modal =
   | { kind: 'reset' | 'compare' | 'export' };
 
 const headings: Record<Modal['kind'], string> = {
+  inject: 'Inject event',
+  history: 'Event history',
   settings: 'Trip settings',
   new: 'New delivery',
   edit: 'Edit stop',
@@ -135,10 +144,14 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const [previous, remember] = useState<Trip | null>(null),
     [problem, fail] = useState(''),
     [busy, working] = useState(false);
-  const { stops, loop, speed, efficiency, price, service, start } = data;
-  const request = useMemo(() => ({ stops, loop }), [stops, loop]);
-  const { result, error, retry, loading, prepare } = useResult(request);
-  const playback = usePlayback(result, geo, data, !!modal || adding || busy);
+  const [picking, pick] = useState<Selection>();
+  const { loop, speed, efficiency, price, service, start } = data;
+  const request = useMemo(() => ({ stops: data.stops, loop }), [data.stops, loop]);
+  const { result: base, error, retry, loading, prepare } = useResult(request);
+  const playback = usePlayback(base, geo, data, !!modal || adding || busy || !!picking);
+  const { scenario } = playback;
+  const result = scenario?.result ?? base;
+  const stops = scenario?.timeline.trip.stops ?? data.stops;
   const {
     player: { mode, auto },
     frame,
@@ -146,6 +159,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const route = result?.[mode];
   function run(target: RouteMode, compare = false) {
     place(false);
+    pick(undefined);
+    fail('');
     collapse(false);
     playback.start(target, compare);
   }
@@ -172,30 +187,84 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const open = (next: Modal) => {
     place(false);
     fail('');
+    pick(undefined);
     show(next);
   };
   const close = () => {
     show(null);
     fail('');
   };
-  const edit = (index: number) => open({ kind: 'edit', point: stops[index], index });
+  const edit = (index: number) =>
+    scenario ? open({ kind: 'history' }) : open({ kind: 'edit', point: stops[index], index });
   const time = start.split(':').map(Number);
   const startMinutes = time[0] * 60 + time[1];
   const { timeline } = playback;
   const elapsed = (timeline?.seconds ?? 0) / 60;
+  const snapshot: Snapshot | undefined =
+    frame && timeline && route && result
+      ? { frame, timeline, route, result, geo, scenario }
+      : undefined;
+  const eligible = useMemo(
+    () =>
+      snapshot && picking && picking.kind !== 'new'
+        ? upcomingRoads(snapshot)
+            .filter((r) => !(picking.kind === 'traffic' && r.slowed))
+            .map((r) => r.road)
+        : undefined,
+    [picking, timeline],
+  );
+  function selectPoint({ lat, lng }: { lat: number; lng: number }) {
+    if (!picking) return open({ kind: 'new', point: { name: '', lat, lng } });
+    if (picking.kind === 'new')
+      return open({ kind: 'inject', selected: { ...picking, point: [lat, lng] } });
+    const road = closestRoad(geo, eligible ?? [], [lat, lng]);
+    if (road === undefined) return fail('Click closer to a highlighted road.');
+    open({ kind: 'inject', selected: { kind: picking.kind, road } });
+  }
+  async function inject(event: Incident) {
+    if (!snapshot || busy) return;
+    working(true);
+    fail('');
+    try {
+      const next = await dispatch(snapshot, event, (body) => postRoute(JSON.stringify(body)));
+      playback.reroute(next);
+      collapse(false);
+      highlight(null);
+      close();
+    } catch (err) {
+      fail(message(err));
+    } finally {
+      working(false);
+    }
+  }
+  function pickOnMap(selection: Selection) {
+    close();
+    pick(selection);
+    if (window.innerWidth <= 800)
+      document.querySelector('.canvas')?.scrollIntoView({ block: 'start' });
+  }
+  const impact = scenario?.changes.reduce((sum, c) => sum + c.seconds, 0) ?? 0;
+
   const journey = useMemo(
     () =>
       result && route && timeline
         ? route.order.map((i, pos) => ({
             ...stops[i],
+            ...(!i && pos && !loop
+              ? {
+                  name: 'End of route',
+                  lat: timeline.path.at(-1)![0],
+                  lng: timeline.path.at(-1)![1],
+                }
+              : {}),
             index: i,
             position: pos,
             distance: route.legs[pos - 1]?.meters ?? 0,
             arrival: eta(startMinutes + (timeline.legs[pos - 1]?.arrival ?? 0) / 60),
-            offset: result.snapped[i].offset,
+            offset: !i && pos && !loop ? 0 : result.snapped[i].offset,
           }))
         : [],
-    [result, route, timeline, stops, startMinutes],
+    [result, route, timeline, stops, startMinutes, loop],
   );
   async function commit(next: Trip, view: RouteMode = mode) {
     working(true);
@@ -204,6 +273,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         await prepare({ stops: next.stops, loop: next.loop });
       remember(data);
       setData(next);
+      pick(undefined);
       playback.reset(view);
       collapse(false);
       highlight(null);
@@ -249,7 +319,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   }
   function exportFile(type: (typeof exportsList)[number][0]) {
     if (!route || !result) return;
-    if (type === 'input') csv('stops.csv', stops);
+    if (type === 'input') csv('stops.csv', data.stops);
     if (type === 'route')
       csv(
         'itinerary.csv',
@@ -280,7 +350,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           properties: { name: s.name, sequence: s.position, arrival: s.arrival },
           geometry: {
             type: 'Point',
-            coordinates: [...geo.points[result.snapped[s.index].node]].reverse(),
+            coordinates:
+              !s.index && s.position && !loop
+                ? [s.lng, s.lat]
+                : [...geo.points[result.snapped[s.index].node]].reverse(),
           },
         });
       download(
@@ -292,6 +365,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     close();
   }
   const add = () => {
+    pick(undefined);
     place(!adding);
     if (!adding && window.innerWidth < 800) window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -314,6 +388,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               title="Undo last change"
               aria-label="Undo last change"
               onClick={() => {
+                pick(undefined);
                 playback.reset();
                 setData(previous);
                 remember(null);
@@ -364,13 +439,28 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 Route stops <em>{count}</em>
               </h1>
             </div>
-            <button className="outline" onClick={add} disabled={count >= 50}>
-              {adding ? <X /> : <Plus />}
-              {adding ? 'Cancel' : 'Add stop'}
-            </button>
+            {scenario ? (
+              <button
+                className="outline"
+                onClick={() => {
+                  playback.reset();
+                  pick(undefined);
+                  collapse(false);
+                }}
+              >
+                <X />
+                End events
+              </button>
+            ) : (
+              <button className="outline" onClick={add} disabled={count >= 50}>
+                {adding ? <X /> : <Plus />}
+                {adding ? 'Cancel' : 'Add stop'}
+              </button>
+            )}
           </header>
           <button
             className="settings"
+            disabled={!!scenario}
             onClick={() => open({ kind: 'settings' })}
             aria-label="Trip settings"
             title="Trip settings"
@@ -399,8 +489,13 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     {!s.index ? <Warehouse /> : pos <= delivered ? <Check /> : pos}
                   </div>
                   <div className="detail">
-                    <strong>{!s.index && pos ? 'Return to hub' : s.name}</strong>
+                    <strong>
+                      {!s.index && pos ? (loop ? 'Return to hub' : 'End of route') : s.name}
+                    </strong>
                     <small>
+                      {scenario?.priority.includes(stops[s.index]) && pos > delivered ? (
+                        <b className="urgent">Urgent · </b>
+                      ) : null}
                       {pos
                         ? dist(s.distance) + ' · ' + (!s.index ? 'Finish' : service + ' min drop')
                         : 'Starting point'}
@@ -439,16 +534,32 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             {loading && <p role="status">Computing paths…</p>}
           </div>
           <div className="bottom">
-            <button className="primary" disabled={!route} onClick={() => open({ kind: 'compare' })}>
-              <ChartNoAxesColumn /> Compare algorithms <ArrowRight />
-            </button>
-            <p>
-              {optimized
-                ? result?.exact
-                  ? 'Dijkstra + Held–Karp'
-                  : 'Dijkstra + 2-opt'
-                : 'Use the arrows to change the input order'}
-            </p>
+            {scenario ? (
+              <>
+                <button className="primary" onClick={() => open({ kind: 'history' })}>
+                  <Clock3 />
+                  Event history ({scenario.changes.length}) <ArrowRight />
+                </button>
+                <p>Simulation only · Saved plan unchanged</p>
+              </>
+            ) : (
+              <>
+                <button
+                  className="primary"
+                  disabled={!route}
+                  onClick={() => open({ kind: 'compare' })}
+                >
+                  <ChartNoAxesColumn /> Compare algorithms <ArrowRight />
+                </button>
+                <p>
+                  {optimized
+                    ? result?.exact
+                      ? 'Dijkstra + Held–Karp'
+                      : 'Dijkstra + 2-opt'
+                    : 'Use the arrows to change the input order'}
+                </p>
+              </>
+            )}
           </div>
         </aside>
         <section className="workspace">
@@ -466,66 +577,89 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 mode={mode}
                 hot={hover}
                 select={edit}
-                add={({ lat, lng }) => open({ kind: 'new', point: { lat, lng, name: '' } })}
-                adding={adding}
+                add={selectPoint}
+                disruptions={scenario?.disruptions}
+                priority={scenario?.priority}
+                eligible={eligible}
+                adding={adding || !!picking}
               />
-              <div className="switch">
-                <div>
-                  {(['original', 'optimized'] as const).map((target) => (
-                    <button
-                      key={target}
-                      disabled={!route || !count}
-                      className={target === mode ? 'active' : ''}
-                      aria-pressed={target === mode}
-                      onClick={() => run(target)}
-                      title={'Play ' + target + ' route'}
-                    >
-                      <Play fill="currentColor" />
-                      {target === 'optimized' ? 'Optimized' : 'Original'}
-                    </button>
-                  ))}
-                </div>
+              {picking ? (
                 <button
-                  disabled={!route || !count}
-                  className={'auto' + (auto ? ' comparing' : '')}
-                  aria-pressed={auto}
-                  onClick={() => run('original', true)}
+                  className="pickHint"
+                  onClick={() => open({ kind: 'inject', selected: picking })}
                 >
-                  <FastForward fill="currentColor" /> Auto Compare
-                </button>
-              </div>
-              {adding ? (
-                <button className="hint" onClick={() => place(false)}>
                   <MapPin />
-                  Select a point on the map <X />
+                  {problem ||
+                    (picking.kind === 'new'
+                      ? 'Choose a delivery location'
+                      : 'Choose a highlighted road')}{' '}
+                  <X />
                 </button>
               ) : (
-                <button
-                  disabled={count >= 50}
-                  className="onmap"
-                  title="Add stop on map"
-                  aria-label="Add stop on map"
-                  onClick={add}
-                >
-                  <MapPinPlus />
-                </button>
-              )}
-              {!adding && route && !!count && (
-                <div className="legend">
-                  <i />
-                  {optimized ? 'Optimized' : 'Original'}
-                  {frame && (
-                    <>
-                      <i />
-                      Travelled
-                    </>
+                <>
+                  <div className="switch">
+                    <div>
+                      {(['original', 'optimized'] as const).map((target) => (
+                        <button
+                          key={target}
+                          disabled={!route || !count}
+                          className={target === mode ? 'active' : ''}
+                          aria-pressed={target === mode}
+                          onClick={() => run(target)}
+                          title={'Play ' + target + ' route'}
+                        >
+                          <Play fill="currentColor" />
+                          {target === 'optimized' ? 'Optimized' : 'Original'}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      disabled={!route || !count}
+                      className={'auto' + (auto ? ' comparing' : '')}
+                      aria-pressed={auto}
+                      onClick={() => run('original', true)}
+                    >
+                      <FastForward fill="currentColor" /> Auto Compare
+                    </button>
+                  </div>
+                  {adding ? (
+                    <button className="hint" onClick={() => place(false)}>
+                      <MapPin />
+                      Select a point on the map <X />
+                    </button>
+                  ) : (
+                    !scenario && (
+                      <button
+                        disabled={count >= 50}
+                        className="onmap"
+                        title="Add stop on map"
+                        aria-label="Add stop on map"
+                        onClick={add}
+                      >
+                        <MapPinPlus />
+                      </button>
+                    )
                   )}
-                </div>
+                  {!adding && route && !!count && (
+                    <div className="legend">
+                      <i />
+                      {scenario ? 'Replanned' : optimized ? 'Optimized' : 'Original'}
+                      {frame && (
+                        <>
+                          <i />
+                          Travelled
+                        </>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
-            {!adding && result && (
+            {!adding && !picking && result && (
               <SimulationPanel
                 playback={playback}
+                inject={() => open({ kind: 'inject' })}
+                history={() => open({ kind: 'history' })}
                 result={result}
                 startMinutes={startMinutes}
                 compact={compact}
@@ -555,20 +689,43 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               </span>
               <b>{route ? money(fuel(route.meters)) : '—'}</b>
             </div>
-            <button onClick={() => open({ kind: 'compare' })} disabled={!route}>
+            <button
+              className={scenario && impact > 0.5 ? 'delayed' : undefined}
+              onClick={() => open({ kind: scenario ? 'history' : 'compare' })}
+              disabled={!route}
+            >
               <span>
-                <TrendingDown />
-                {optimized ? 'Distance saved' : 'Possible saving'}
+                {scenario ? <Clock3 /> : <TrendingDown />}
+                {scenario ? 'Trip time change' : optimized ? 'Distance saved' : 'Possible saving'}
               </span>
               <b>
-                {savedPct.toFixed(1)}% <ArrowUpRight />
+                {scenario ? timeDelta(impact) : savedPct.toFixed(1) + '%'} <ArrowUpRight />
               </b>
             </button>
           </div>
         </section>
       </main>
       {modal && (
-        <Dialog title={headings[modal.kind]} close={close}>
+        <Dialog
+          title={headings[modal.kind]}
+          close={() => {
+            if (!busy) close();
+          }}
+        >
+          {modal.kind === 'inject' && snapshot && (
+            <EventForm
+              snapshot={snapshot}
+              selected={modal.selected}
+              start={startMinutes}
+              busy={busy}
+              apply={inject}
+              pick={pickOnMap}
+              resetError={() => fail('')}
+            />
+          )}
+          {modal.kind === 'history' && scenario && (
+            <EventHistory scenario={scenario} start={startMinutes} />
+          )}
           {(modal.kind === 'settings' ||
             modal.kind === 'import' ||
             modal.kind === 'new' ||
@@ -732,7 +889,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           {modal.kind === 'reset' && (
             <>
               <p>Replace your current stops. You can undo one change.</p>
-              <button className="block" onClick={() => commit({ ...data, stops: [stops[0]] })}>
+              <button className="block" onClick={() => commit({ ...data, stops: [data.stops[0]] })}>
                 Keep depot only <MapPinned />
               </button>
               <button className="block" onClick={() => commit(defaults, 'optimized')}>

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import type { Point, RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
+import type { Disruption, Point, RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
 import 'leaflet/dist/leaflet.css';
 import type { Frame, Timeline } from './simulation.ts';
 import { Crosshair, Plus, Minus } from 'lucide-react';
@@ -24,9 +24,9 @@ function drawStreets(map: L.Map, geo: StreetData, dark: boolean) {
     const sizes = [3.8, 6, 8];
     const draw = (color: string, width: number) =>
       lines.push([L.polyline(pts, { ...opts, color, weight: width }).addTo(map), width]);
-    if (tier > 0) draw(dark ? '#18243b' : '#d3dce7', sizes[tier] + 1.8);
+    if (tier > 0) draw(dark ? '#121212' : '#d3dce7', sizes[tier] + 1.8);
     draw(
-      dark ? ['#35445b', '#42516a', '#53617a'][tier] : tier === 2 ? '#fff9e1' : '#ffffff',
+      dark ? ['#242424', '#333333', '#484848'][tier] : tier === 2 ? '#fff9e1' : '#ffffff',
       sizes[tier],
     );
     if (name && tier) {
@@ -103,6 +103,9 @@ interface StreetMapProps {
   frame?: Frame;
   running: boolean;
   compact: boolean;
+  disruptions?: Disruption[];
+  priority?: Stop[];
+  eligible?: number[];
 }
 
 export default function StreetMap({
@@ -119,6 +122,9 @@ export default function StreetMap({
   frame,
   running,
   compact,
+  disruptions,
+  eligible,
+  priority,
 }: StreetMapProps) {
   const div = useRef<HTMLDivElement>(null),
     instance = useRef<L.Map | null>(null),
@@ -135,6 +141,15 @@ export default function StreetMap({
   } | null>(null);
   const delivered = frame?.delivered ?? 0;
   const active = !!frame;
+  useEffect(() => {
+    if (!adding) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape')
+        div.current?.parentElement?.querySelector<HTMLButtonElement>('.pickHint,.hint')?.click();
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [adding]);
   const finished = frame?.progress === 1;
   actions.current = { add, select, adding };
   useEffect(() => {
@@ -213,7 +228,13 @@ export default function StreetMap({
         alt: title,
         riseOnHover: true,
       }).bindTooltip(tip, { direction: 'top', offset: [0, -15] });
-      marker.on('click', () => actions.current.select(i)).addTo(group);
+      marker
+        .on('click', () =>
+          actions.current.adding
+            ? actions.current.add(marker.getLatLng())
+            : actions.current.select(i),
+        )
+        .addTo(group);
       pins.current.push({ marker, position, i });
     }
     fit.current = () => {
@@ -238,6 +259,34 @@ export default function StreetMap({
       fit.current = () => {};
     };
   }, [geo, result, stops, mode, dark, timeline, active, finished, compact]);
+  useEffect(() => {
+    const map = instance.current;
+    if (!map) return;
+    const group = L.layerGroup().addTo(map);
+    const draw = (
+      id: number,
+      color: string,
+      weight: number,
+      opacity: number,
+      dashArray?: string,
+    ) => {
+      const points = geo.roads[id][1].map((n) => geo.points[n]);
+      L.polyline(points, { interactive: false, color, weight, opacity, dashArray }).addTo(group);
+    };
+    disruptions?.forEach(({ road, kind }) =>
+      draw(
+        road,
+        kind === 'block' ? '#ed4545' : '#f59a18',
+        7,
+        0.97,
+        kind === 'block' ? '7 5' : undefined,
+      ),
+    );
+    eligible?.forEach((road) => draw(road, '#05bf98', 9, 0.8));
+    return () => {
+      group.remove();
+    };
+  }, [eligible, disruptions, geo, dark, timeline, active, compact, finished]);
   useEffect(() => {
     const layers = motion.current,
       position = frame?.position;
@@ -264,14 +313,17 @@ export default function StreetMap({
       marker.setZIndexOffset(hot === i ? 1000 : 0);
       const pinEl = marker.getElement()?.firstElementChild;
       pinEl?.classList.toggle('done', !!i && position <= delivered);
+      pinEl?.classList.toggle('rush', position > delivered && !!priority?.includes(stops[i]));
       pinEl?.classList.toggle('nextPin', !!i && active && position === delivered + 1);
     }
-  }, [hot, result, mode, delivered, active, finished, dark, compact, timeline, stops]);
+  }, [hot, result, mode, delivered, active, finished, dark, compact, timeline, stops, priority]);
   return (
     <>
       <div
         className={
-          'map ' + (adding ? 'placing ' : '') + (running && !frame?.serving ? 'moving' : '')
+          'map ' +
+          (adding ? 'placing ' : '') +
+          (running && !frame?.serving && !frame?.repair ? 'moving' : '')
         }
         ref={div}
         aria-label="Delivery map"

@@ -29,23 +29,24 @@
   color-scheme: light;
 }
 :root[data-theme='dark'] {
-  --ink: #eef3ff;
-  --muted: #aebed6;
-  --line: #2b3951;
-  --page: #0d1524;
-  --paper: #162136;
-  --soft: #1e2d45;
+  --ink: #f5f5f5;
+  --muted: #b5b5b5;
+  --line: #303030;
+  --page: #000;
+  --paper: #111;
+  --soft: #202020;
   --blue: #376ffb;
   --accent: #93b6ff;
-  --pale: #203963;
+  --pale: #242424;
   --green: #69e0b0;
   --mint: #123930;
   --orange: #ffac7c;
-  --land: #212e43;
-  --casing: #12233f;
-  --traveled: #8793a6;
-  --label: #98abc1;
-  --float: 0 7px 22px #060f2266, 0 0 0 1px #ffffff15;
+  --land: #000;
+  --casing: #090909;
+  --traveled: #949494;
+  --label: #aaa;
+  --shadow: none;
+  --float: 0 7px 22px #0009, 0 0 0 1px #ffffff26;
   color-scheme: dark;
 }
 body,
@@ -360,8 +361,8 @@ aside .outline {
   background: #18294c;
   border-radius: 9px;
 }
-[data-theme='dark'] .number.warehouse {
-  background: #405373;
+[data-theme='dark'] :is(.number.warehouse, .pin.hub) {
+  background: #383838;
 }
 .completed .number {
   background: var(--mint);
@@ -418,8 +419,11 @@ time {
 .switch .auto:hover {
   background: #284172;
 }
-[data-theme='dark'] :is(.bottom .primary, .switch .auto) {
-  background: #344d78;
+[data-theme='dark'] :is(.bottom .primary, .switch .auto, .hint) {
+  background: #303030;
+}
+[data-theme='dark'] :is(.bottom .primary, .switch .auto, .hint):hover {
+  background: #414141;
 }
 .bottom .primary {
   width: 100%;

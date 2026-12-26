@@ -46,4 +46,16 @@ test('route endpoint validates JSON and returns a round trip with snapped vertic
   assert.equal(result.snapped.length, input.stops.length);
   assert.equal(result.optimized.legs[0].path[0], result.snapped[0].node);
   assert.equal(result.optimized.legs[1].path.at(-1), result.snapped[0].node);
+  const origin = result.optimized.legs[0].path[1];
+  const update = { ...input, dispatch: { origin, priority: 1, disruptions: [] } };
+  const changed = await post(JSON.stringify(update));
+  assert.equal(changed.status, 200);
+  const rerouted: RouteResult = await changed.json();
+  assert.ok(rerouted.rerouted);
+  assert.equal(rerouted.optimized.legs[0].path[0], origin);
+  assert.equal(rerouted.optimized.legs[1].path.at(-1), result.snapped[0].node);
+  const rejected = await post(
+    JSON.stringify({ ...update, dispatch: { ...update.dispatch, priority: 2 } }),
+  );
+  assert.equal(rejected.status, 400);
 });

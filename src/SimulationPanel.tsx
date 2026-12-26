@@ -5,6 +5,8 @@ import {
   Play,
   RotateCcw,
   Truck,
+  Zap,
+  ChevronRight,
   ChartNoAxesColumn,
   TrendingDown,
   ArrowRight,
@@ -14,28 +16,8 @@ import { rates, totals } from './simulation.ts';
 import type { Playback } from './usePlayback.ts';
 import type { RouteMode, RouteResult } from '../shared.ts';
 
-export const km = (n: number) => (n / 1000).toFixed(2) + ' km';
-export const money = (n: number) => '₹' + n.toFixed(2);
-const pad = (n: number) => String(n).padStart(2, '0');
-export const eta = (minutes: number) => {
-  const t = Math.round(minutes);
-  return (
-    pad(Math.floor(t / 60) % 24) +
-    ':' +
-    pad(t % 60) +
-    (t >= 1440 ? ' +' + Math.floor(t / 1440) + 'd' : '')
-  );
-};
-function duration(seconds: number) {
-  const s = Math.round(seconds);
-  return (
-    (s >= 3600 ? Math.floor(s / 3600) + 'h ' : '') +
-    (Math.floor(s / 60) % 60) +
-    'm ' +
-    pad(s % 60) +
-    's'
-  );
-}
+import { eta, km, money, duration } from './format.ts';
+import { changeSummary } from './EventForm.tsx';
 const names = { optimized: 'Optimized', original: 'Original' };
 interface PanelProps {
   playback: Playback;
@@ -43,6 +25,8 @@ interface PanelProps {
   startMinutes: number;
   compact: boolean;
   collapse: () => void;
+  inject: () => void;
+  history: () => void;
 }
 function Comparison({ result, playback }: Pick<PanelProps, 'result' | 'playback'>) {
   const { trip, drops } = playback.timeline!;
@@ -91,9 +75,12 @@ export default function SimulationPanel({
   startMinutes,
   compact,
   collapse,
+  inject,
+  history,
 }: PanelProps) {
   const { player, frame, timeline, start, toggle, setRate } = playback;
-  if (!timeline || !timeline.drops) return null;
+  const { scenario } = playback;
+  if (!timeline || (!timeline.drops && !scenario)) return null;
   const { mode, phase, rate, auto, finished } = player;
   const other: RouteMode = mode === 'original' ? 'optimized' : 'original';
   const ready = phase === 'ready',
@@ -108,10 +95,18 @@ export default function SimulationPanel({
       ? 'Complete'
       : phase === 'paused'
         ? 'Paused'
-        : frame?.serving
-          ? 'At stop'
-          : 'Live';
-  const title = compare ? 'Trip comparison' : ready ? 'Route simulation' : names[mode] + ' route';
+        : frame?.repair
+          ? 'Repair'
+          : frame?.serving
+            ? 'At stop'
+            : 'Live';
+  const title = scenario
+    ? 'Replanned route'
+    : compare
+      ? 'Trip comparison'
+      : ready
+        ? 'Route simulation'
+        : names[mode] + ' route';
   const playButton = ready || phase === 'paused';
   const controls = (
     <div className="controls">
@@ -175,20 +170,45 @@ export default function SimulationPanel({
           {auto && (
             <div className="sequence">Auto Compare · Run {mode === 'original' ? 1 : 2} of 2</div>
           )}
+          {scenario && (
+            <button onClick={history} className="impact">
+              <span>
+                <strong>{scenario.changes[0].title}</strong>
+                {changeSummary(scenario.changes[0], startMinutes)}
+              </span>
+              <ChevronRight />
+            </button>
+          )}
           {leg && (
             <div className="next">
               <div>
                 <small>
-                  {frame?.serving ? 'Delivering at' : ready ? 'First stop' : 'Next stop'}
+                  {frame?.serving
+                    ? 'Delivering at'
+                    : ready
+                      ? 'First stop'
+                      : scenario?.priority.includes(trip.stops[leg.stop])
+                        ? 'Urgent stop'
+                        : 'Next stop'}
                 </small>
-                <strong>{leg.stop ? trip.stops[leg.stop].name : 'Return to hub'}</strong>
+                <strong>
+                  {leg.stop
+                    ? trip.stops[leg.stop].name
+                    : trip.loop
+                      ? 'Return to hub'
+                      : 'End of route'}
+                </strong>
               </div>
               <div>
-                <small>{frame?.serving ? 'Service left' : 'ETA'}</small>
+                <small>
+                  {frame?.repair ? 'Repair left' : frame?.serving ? 'Service left' : 'ETA'}
+                </small>
                 <strong>
-                  {frame?.serving
-                    ? duration(leg.departure - frame.elapsed)
-                    : eta(startMinutes + leg.arrival / 60)}
+                  {frame?.repair
+                    ? duration(frame.repair)
+                    : frame?.serving
+                      ? duration(leg.departure - frame.elapsed)
+                      : eta(startMinutes + leg.arrival / 60)}
                 </strong>
               </div>
             </div>
@@ -228,7 +248,11 @@ export default function SimulationPanel({
             <b>{done ? 100 : Math.floor(progress * 100)}%</b>
           </div>
           <progress aria-label="Trip progress" max={1} value={progress} />
-          {done ? (
+          {done && scenario ? (
+            <button className="primary replay" onClick={() => playback.reset()}>
+              Return to saved plan <ArrowRight />
+            </button>
+          ) : done ? (
             <div className="controls">
               <button className="outline" aria-label="Replay route" onClick={() => start(mode)}>
                 <RotateCcw />
@@ -239,6 +263,11 @@ export default function SimulationPanel({
             </div>
           ) : (
             controls
+          )}
+          {!ready && !done && (
+            <button className="inject" disabled={!!frame?.repair} onClick={inject}>
+              <Zap /> Inject event
+            </button>
           )}
         </>
       )}
