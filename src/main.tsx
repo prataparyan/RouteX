@@ -3,10 +3,14 @@ import type { Feature, LineString, Point } from 'geojson';
 import type { RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
 import { createRoot } from 'react-dom/client';
 import {
+  Truck,
+  Package,
+  Weight,
+  UserRound,
+  ClipboardCheck,
   ArrowRight,
   ArrowUp,
   ArrowDown,
-  ChartNoAxesColumn,
   Check,
   ChevronRight,
   Clock3,
@@ -58,10 +62,31 @@ import { dispatch, closestRoad, upcomingRoads, type Incident, type Snapshot } fr
 import './events.css';
 
 const dist = (n: number) => (n < 1000 ? Math.round(n) + ' m' : km(n));
-const number = (s: string) => (String(s ?? '').trim() ? Number(s) : NaN);
-const toStops = (rows: StopRow[]): Stop[] =>
-  rows.map((r) => ({ name: r.name, lat: number(r.lat), lng: number(r.lng) }));
+import { useAssignment } from './useAssignment.ts';
+import { packageStatus, hasActive, poolTotals, type Command } from './matching.ts';
+import {
+  Activity,
+  Roles,
+  VehicleForm,
+  WarehousePanel,
+  PartnerPanel,
+  DeliveryPanel,
+} from './Delivery.tsx';
+import {
+  toStops,
+  totalLoad,
+  missingWeights,
+  kg,
+  vehicleError,
+  complete,
+  validWeight,
+} from './manifest.ts';
+import { sample } from './simulation.ts';
+import './delivery.css';
+
 type Modal =
+  | { kind: 'activity' | 'riders' | 'release' | 'vehicle' | 'start' | 'confirm' }
+  | { kind: 'details'; index: number }
   | { kind: 'inject'; selected?: Selection }
   | { kind: 'history' }
   | { kind: 'edit'; point: Stop; index: number }
@@ -71,6 +96,13 @@ type Modal =
   | { kind: 'reset' | 'compare' | 'export' };
 
 const headings: Record<Modal['kind'], string> = {
+  activity: 'Batch activity',
+  riders: 'Switch rider',
+  release: 'Release batch?',
+  vehicle: 'Vehicle settings',
+  start: 'Start deliveries',
+  confirm: 'Confirm handover',
+  details: 'Stop details',
   inject: 'Inject event',
   history: 'Event history',
   settings: 'Trip settings',
@@ -121,7 +153,44 @@ function Dialog({
   );
 }
 function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
-  const [data, setData, saved] = useStore('routex-' + geo.date, defaults);
+  const [draft, setData, saved] = useStore('routex-' + geo.date, defaults);
+  const matching = useAssignment('routex-pool-' + geo.date);
+  const { job, partner, stored, role, pool, profile, suggested, offer, remaining } = matching;
+  const openTrip = useMemo(
+    () =>
+      pool
+        ? {
+            ...pool.trip,
+            stops: [pool.trip.stops[0], ...remaining.map((id) => pool.trip.stops[id])],
+          }
+        : draft,
+    [pool, remaining, draft],
+  );
+  const data = partner ? (job?.trip ?? suggested ?? openTrip) : (pool?.trip ?? draft);
+  const canEdit = !partner && !pool;
+  const stats = pool && poolTotals(pool);
+  const statuses = useMemo(
+    () =>
+      !pool
+        ? undefined
+        : !partner
+          ? pool.trip.stops.map((_, i) => packageStatus(pool, i))
+          : !job && !offer
+            ? openTrip.stops.map(() => 'Available')
+            : undefined,
+    [pool, partner, job, offer, openTrip],
+  );
+  const [notice, notify] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => notify(''), 2800);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  const active = partner && job?.order ? job : undefined;
+  const canDrive = partner && !!job && !vehicleError(data);
+  const missing = missingWeights(data.stops);
+  const load = totalLoad(data.stops);
   const [compact, collapse] = useState(false);
   const [dark, setDark] = useState(() => {
     try {
@@ -145,24 +214,80 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     [problem, fail] = useState(''),
     [busy, working] = useState(false);
   const [picking, pick] = useState<Selection>();
-  const { loop, speed, efficiency, price, service, start } = data;
+  const { loop, speed, service, start } = data;
   const request = useMemo(() => ({ stops: data.stops, loop }), [data.stops, loop]);
   const { result: base, error, retry, loading, prepare } = useResult(request);
-  const playback = usePlayback(base, geo, data, !!modal || adding || busy || !!picking);
+  const playback = usePlayback(
+    base,
+    geo,
+    data,
+    !!modal || adding || busy || !!picking,
+    partner ? 'optimized' : 'original',
+  );
+  useEffect(() => {
+    if (partner) {
+      playback.reset('optimized');
+      place(false);
+      highlight(null);
+      pick(undefined);
+      collapse(false);
+    }
+  }, [partner, job?.id, !!active]);
+  function switchTo(next: boolean) {
+    if (next === partner) return;
+    playback.reset(next ? 'optimized' : 'original');
+    notify('');
+    place(false);
+    pick(undefined);
+    highlight(null);
+    collapse(false);
+    fail('');
+    show(null);
+    role(next);
+    if (window.innerWidth <= 800) window.scrollTo(0, 0);
+  }
   const { scenario } = playback;
   const result = scenario?.result ?? base;
   const stops = scenario?.timeline.trip.stops ?? data.stops;
   const {
     player: { mode, auto },
-    frame,
   } = playback;
+  const { timeline } = playback;
+  const manual =
+    active && timeline
+      ? sample(
+          timeline,
+          active.returned
+            ? timeline.seconds
+            : (timeline.legs[active.confirmed.length - 1]?.departure ?? 0),
+        )
+      : undefined;
+  const frame =
+    manual && active
+      ? {
+          ...manual,
+          delivered: active.confirmed.length,
+          leg: timeline?.legs[active.confirmed.length],
+        }
+      : playback.frame;
+  const nextId = active?.order?.[active.confirmed.length] ?? 0;
+  useEffect(() => {
+    if (
+      modal?.kind === 'confirm' ||
+      modal?.kind === 'details' ||
+      modal?.kind === 'start' ||
+      modal?.kind === 'release'
+    )
+      show(null);
+  }, [job?.id, job?.confirmed.length, job?.returned, !!active, pool?.id, offer?.ids.join(',')]);
+
   const route = result?.[mode];
   function run(target: RouteMode, compare = false) {
     place(false);
     pick(undefined);
     fail('');
     collapse(false);
-    playback.start(target, compare);
+    if (canDrive && !active) playback.start(target, compare);
   }
   const delivered = frame?.delivered ?? 0;
   const listRef = useRef<HTMLDivElement>(null);
@@ -182,7 +307,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const optimized = mode === 'optimized';
   const count = stops.length - 1;
   const delta = (result?.original.meters || 0) - (result?.optimized.meters || 0);
-  const fuel = (n: number) => (n / 1000 / efficiency) * price;
+  const costDifference = playback.plans
+    ? playback.plans.original.cost - playback.plans.optimized.cost
+    : 0;
   const savedPct = result?.original.meters ? (100 * delta) / result.original.meters : 0;
   const open = (next: Modal) => {
     place(false);
@@ -195,10 +322,11 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     fail('');
   };
   const edit = (index: number) =>
-    scenario ? open({ kind: 'history' }) : open({ kind: 'edit', point: stops[index], index });
+    !canEdit
+      ? open({ kind: 'details', index })
+      : open({ kind: 'edit', point: stops[index], index });
   const time = start.split(':').map(Number);
   const startMinutes = time[0] * 60 + time[1];
-  const { timeline } = playback;
   const elapsed = (timeline?.seconds ?? 0) / 60;
   const snapshot: Snapshot | undefined =
     frame && timeline && route && result
@@ -214,6 +342,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     [picking, timeline],
   );
   function selectPoint({ lat, lng }: { lat: number; lng: number }) {
+    if (partner && !picking) return;
     if (!picking) return open({ kind: 'new', point: { name: '', lat, lng } });
     if (picking.kind === 'new')
       return open({ kind: 'inject', selected: { ...picking, point: [lat, lng] } });
@@ -267,6 +396,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     [result, route, timeline, stops, startMinutes, loop],
   );
   async function commit(next: Trip, view: RouteMode = mode) {
+    if (!canEdit || busy) return;
     working(true);
     try {
       if (next.stops !== stops || next.loop !== loop)
@@ -290,15 +420,70 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     [next[index], next[index + step]] = [next[index + step], next[index]];
     change({ stops: next });
   }
+  async function operate(command: Command, success: string) {
+    if (busy) return;
+    working(true);
+    try {
+      await matching.send(command);
+      if (command.action === 'publish') {
+        remember(null);
+        setData(command.trip);
+        place(false);
+      }
+      if (command.action !== 'confirm') playback.reset(partner ? 'optimized' : 'original');
+      highlight(null);
+      collapse(false);
+      close();
+      notify(success);
+    } catch (err) {
+      if (modal) fail(message(err));
+      else notify(message(err));
+    } finally {
+      working(false);
+    }
+  }
+  function publish(trip: Trip) {
+    return operate(
+      { action: 'publish', previous: pool?.id ?? null, trip },
+      'Packages are now available to riders.',
+    );
+  }
+  function accept() {
+    if (!pool || !offer || !profile || !route) return;
+    const { name, vehicle, price, speed, efficiency } = profile;
+    return operate(
+      {
+        action: 'accept',
+        pool: pool.id,
+        ids: offer.ids,
+        rider: { name, vehicle, price, speed, efficiency },
+      },
+      'Batch reserved. You can simulate the route or start deliveries.',
+    );
+  }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!modal) return;
     const f = new FormData(e.currentTarget),
       num = (k: string) => Number(f.get(k));
     try {
+      if (modal.kind === 'release' && job)
+        return operate(
+          { action: 'release', batch: job.id },
+          'Packages returned to the delivery pool.',
+        );
+      if (modal.kind === 'start' && job && base)
+        return operate({ action: 'start', batch: job.id }, 'Delivery run started.');
+      if (modal.kind === 'confirm' && active)
+        return operate({ action: 'confirm', batch: active.id, stop: nextId }, '');
       if (modal.kind === 'import') {
         const rows = await parseCSV(f.get('stops'), 51);
-        return commit({ ...data, stops: toStops(rows) }, 'optimized');
+        const trip = { ...draft, stops: toStops(rows) };
+        if (missingWeights(trip.stops)) {
+          if (pool) throw Error('Include weight_kg for each package to replace the pool.');
+          return commit(trip, 'original');
+        }
+        return publish(trip);
       }
       if (modal.kind === 'settings')
         return change({
@@ -306,10 +491,16 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           loop: f.has('loop'),
           speed: num('speed'),
           service: num('service'),
-          price: num('price'),
-          efficiency: num('efficiency'),
         });
-      const entry = { name: String(f.get('name') ?? '').trim(), lat: num('lat'), lng: num('lng') };
+      const depot = modal.kind === 'edit' && modal.index === 0;
+      if (!depot && !validWeight(num('weight_kg')))
+        throw Error('Enter a positive package weight in kg.');
+      const entry = {
+        name: String(f.get('name') ?? '').trim(),
+        lat: num('lat'),
+        lng: num('lng'),
+        weight_kg: depot ? 0 : num('weight_kg'),
+      };
       if (modal.kind === 'new') return change({ stops: [...stops, entry] });
       if (modal.kind === 'edit')
         return change({ stops: stops.map((s, i) => (i === modal.index ? entry : s)) });
@@ -319,13 +510,18 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   }
   function exportFile(type: (typeof exportsList)[number][0]) {
     if (!route || !result) return;
-    if (type === 'input') csv('stops.csv', data.stops);
+    if (type === 'input')
+      csv(
+        'stops.csv',
+        data.stops.map(({ name, lat, lng, weight_kg }) => ({ name, lat, lng, weight_kg })),
+      );
     if (type === 'route')
       csv(
         'itinerary.csv',
         journey.map((s) => ({
           sequence: s.position,
           name: s.name,
+          weight_kg: s.weight_kg,
           arrival: s.arrival,
           leg_meters: Math.round(s.distance),
           lat: s.lat,
@@ -347,7 +543,12 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       for (const s of journey)
         features.push({
           type: 'Feature',
-          properties: { name: s.name, sequence: s.position, arrival: s.arrival },
+          properties: {
+            name: s.name,
+            weight_kg: s.weight_kg,
+            sequence: s.position,
+            arrival: s.arrival,
+          },
           geometry: {
             type: 'Point',
             coordinates:
@@ -382,8 +583,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           <MapPin />
           {location}
         </div>
+        <Roles partner={partner} change={switchTo} disabled={busy} />
         <div className="navtools">
-          {previous && (
+          {canEdit && previous && (
             <button
               title="Undo last change"
               aria-label="Undo last change"
@@ -398,13 +600,15 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               <Undo2 />
             </button>
           )}
-          <button
-            title="Reset or start new"
-            aria-label="Reset or start new"
-            onClick={() => open({ kind: 'reset' })}
-          >
-            <RotateCcw />
-          </button>
+          {canEdit && (
+            <button
+              title="Reset or start new"
+              aria-label="Reset or start new"
+              onClick={() => open({ kind: 'reset' })}
+            >
+              <RotateCcw />
+            </button>
+          )}
           <button
             onClick={() => setDark(!dark)}
             aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -412,299 +616,573 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           >
             {dark ? <Sun /> : <Moon />}
           </button>
-          <button
-            className="outline"
-            onClick={() => open({ kind: 'import' })}
-            aria-label="Import CSV"
-          >
-            <Upload />
-            <span>Import CSV</span>
-          </button>
+          {partner && (
+            <button
+              disabled={busy}
+              className="outline"
+              onClick={() => open({ kind: 'riders' })}
+              title="Switch rider"
+              aria-label="Switch rider"
+            >
+              <UserRound />
+              <span>Switch rider</span>
+            </button>
+          )}
+          {!partner && (
+            <button
+              className="outline"
+              onClick={() => open({ kind: 'import' })}
+              aria-label="Import CSV"
+            >
+              <Upload />
+              <span>Import CSV</span>
+            </button>
+          )}
           <button
             className="primary"
             onClick={() => open({ kind: 'export' })}
             aria-label="Export route"
-            disabled={!route}
+            disabled={!route || (partner && !job && !offer)}
           >
             <Download />
             <span>Export route</span>
           </button>
         </div>
       </nav>
-      <main className={mode}>
-        <aside>
-          <header>
-            <div>
-              <h1>
-                Route stops <em>{count}</em>
-              </h1>
-            </div>
-            {scenario ? (
-              <button
-                className="outline"
-                onClick={() => {
-                  playback.reset();
-                  pick(undefined);
-                  collapse(false);
-                }}
-              >
-                <X />
-                End events
-              </button>
-            ) : (
-              <button className="outline" onClick={add} disabled={count >= 50}>
-                {adding ? <X /> : <Plus />}
-                {adding ? 'Cancel' : 'Add stop'}
-              </button>
-            )}
-          </header>
-          <button
-            className="settings"
-            disabled={!!scenario}
-            onClick={() => open({ kind: 'settings' })}
-            aria-label="Trip settings"
-            title="Trip settings"
-          >
-            <Clock3 /> {start} <i /> {loop ? <Repeat2 /> : <MoveRight />}{' '}
-            {loop ? 'Round trip' : 'One way'} <SlidersHorizontal />
+      {(notice || matching.offline) && !modal && (
+        <div className="poolNotice" role="status">
+          {matching.offline || notice}
+        </div>
+      )}
+      {!matching.loaded ? (
+        <section className="emptyState">
+          <p>{matching.offline || 'Loading delivery pool…'}</p>
+          {matching.offline && (
+            <button className="primary" onClick={matching.refresh}>
+              Retry
+            </button>
+          )}
+        </section>
+      ) : partner && !pool ? (
+        <section className="emptyState">
+          <Truck />
+          <h1>Waiting for packages</h1>
+          <p>
+            The warehouse can import a CSV or use the sample packages. Suggestions will appear here
+            when the pool opens.
+          </p>
+          <button className="primary" onClick={() => switchTo(false)}>
+            Open warehouse <ArrowRight />
           </button>
-          <div className="list" ref={listRef}>
-            {journey.map((s, pos) => (
-              <div
-                key={s.position}
-                className={
-                  'stop ' +
-                  (hover === s.index ? 'highlighted ' : '') +
-                  (pos && pos <= delivered
-                    ? 'completed'
-                    : frame?.leg && pos === delivered + 1
-                      ? 'upcoming'
-                      : '')
-                }
-                onMouseEnter={() => highlight(s.index)}
-                onMouseLeave={() => highlight(null)}
-              >
-                <button className="entry" onClick={() => edit(s.index)}>
-                  <div className={'number ' + (!s.index ? 'warehouse' : '')}>
-                    {!s.index ? <Warehouse /> : pos <= delivered ? <Check /> : pos}
-                  </div>
-                  <div className="detail">
-                    <strong>
-                      {!s.index && pos ? (loop ? 'Return to hub' : 'End of route') : s.name}
-                    </strong>
-                    <small>
-                      {scenario?.priority.includes(stops[s.index]) && pos > delivered ? (
-                        <b className="urgent">Urgent · </b>
-                      ) : null}
-                      {pos
-                        ? dist(s.distance) + ' · ' + (!s.index ? 'Finish' : service + ' min drop')
-                        : 'Starting point'}
-                    </small>
-                  </div>
-                  <time>{s.arrival}</time>
-                  <ChevronRight />
-                </button>
-                {!optimized && s.index !== 0 && (
-                  <div className="arrows">
-                    <button
-                      title="Move up"
-                      disabled={s.index === 1}
-                      onClick={() => move(s.index, -1)}
-                    >
-                      <ArrowUp />
-                    </button>
-                    <button
-                      title="Move down"
-                      disabled={s.index === count}
-                      onClick={() => move(s.index, 1)}
-                    >
-                      <ArrowDown />
-                    </button>
-                  </div>
-                )}
+        </section>
+      ) : (
+        <main className={mode + (partner ? ' partner' : ' manager')}>
+          <aside>
+            <header>
+              <div>
+                <h1>
+                  {partner
+                    ? job
+                      ? 'My deliveries'
+                      : offer
+                        ? 'Suggested'
+                        : 'Available'
+                    : 'Packages'}{' '}
+                  <em>{count}</em>
+                </h1>
               </div>
-            ))}
-            {!saved && <p className="error">Browser storage unavailable. Export to save.</p>}
-            {error && (
-              <p className="error">
-                {error}
-                <button onClick={retry}>Retry</button>
-              </p>
-            )}
-            {loading && <p role="status">Computing paths…</p>}
-          </div>
-          <div className="bottom">
-            {scenario ? (
-              <>
-                <button className="primary" onClick={() => open({ kind: 'history' })}>
-                  <Clock3 />
-                  Event history ({scenario.changes.length}) <ArrowRight />
-                </button>
-                <p>Simulation only · Saved plan unchanged</p>
-              </>
-            ) : (
-              <>
+              {scenario ? (
                 <button
-                  className="primary"
-                  disabled={!route}
-                  onClick={() => open({ kind: 'compare' })}
+                  className="outline"
+                  onClick={() => {
+                    playback.reset();
+                    pick(undefined);
+                    collapse(false);
+                  }}
                 >
-                  <ChartNoAxesColumn /> Compare algorithms <ArrowRight />
-                </button>
-                <p>
-                  {optimized
-                    ? result?.exact
-                      ? 'Dijkstra + Held–Karp'
-                      : 'Dijkstra + 2-opt'
-                    : 'Use the arrows to change the input order'}
-                </p>
-              </>
-            )}
-          </div>
-        </aside>
-        <section className="workspace">
-          <div className="canvas">
-            <div className="mapArea">
-              <StreetMap
-                geo={geo}
-                dark={dark}
-                timeline={playback.timeline}
-                frame={frame}
-                running={playback.running}
-                compact={compact}
-                result={result}
-                stops={stops}
-                mode={mode}
-                hot={hover}
-                select={edit}
-                add={selectPoint}
-                disruptions={scenario?.disruptions}
-                priority={scenario?.priority}
-                eligible={eligible}
-                adding={adding || !!picking}
-              />
-              {picking ? (
-                <button
-                  className="pickHint"
-                  onClick={() => open({ kind: 'inject', selected: picking })}
-                >
-                  <MapPin />
-                  {problem ||
-                    (picking.kind === 'new'
-                      ? 'Choose a delivery location'
-                      : 'Choose a highlighted road')}{' '}
                   <X />
+                  End events
+                </button>
+              ) : canEdit ? (
+                <button className="outline" onClick={add} disabled={count >= 50}>
+                  {adding ? <X /> : <Plus />}
+                  {adding ? 'Cancel' : 'Add stop'}
+                </button>
+              ) : partner ? (
+                <button
+                  className="riderName"
+                  onClick={() => open({ kind: 'riders' })}
+                  title="Rider profiles"
+                >
+                  <UserRound />
+                  {profile?.name ?? 'Rider'}
                 </button>
               ) : (
+                <span className="status">
+                  {pool && hasActive(pool)
+                    ? 'In progress'
+                    : stats?.available
+                      ? 'Pool open'
+                      : 'Complete'}
+                </span>
+              )}
+            </header>
+            <button
+              className="settings"
+              disabled={!!scenario || (!!job && partner) || (!partner && !!pool)}
+              onClick={() => open({ kind: partner ? 'vehicle' : 'settings' })}
+              aria-label={partner ? 'Vehicle settings' : 'Trip settings'}
+              title={partner ? 'Vehicle settings' : 'Trip settings'}
+            >
+              {partner ? (
                 <>
-                  <div className="switch">
-                    <div>
-                      {(['original', 'optimized'] as const).map((target) => (
+                  <Truck />
+                  <span>{data.vehicle?.name ?? profile?.vehicle.name ?? 'Select vehicle'}</span>
+                  <i />
+                  {job
+                    ? data.vehicle?.traffic
+                    : profile
+                      ? kg(profile.vehicle.availableKg!) + ' max'
+                      : 'Capacity'}
+                </>
+              ) : (
+                <>
+                  <Clock3 /> {start} <i /> {loop ? <Repeat2 /> : <MoveRight />}{' '}
+                  {loop ? 'Round trip' : 'One way'}
+                </>
+              )}{' '}
+              {(canEdit || (partner && !job)) && <SlidersHorizontal />}
+            </button>
+            <div className="list" ref={listRef}>
+              {journey
+                .filter((s) => !statuses || !s.position || !!s.index)
+                .map((s, pos) => (
+                  <div
+                    key={s.position}
+                    className={
+                      'stop ' +
+                      (hover === s.index ? 'highlighted ' : '') +
+                      (pos && pos <= delivered
+                        ? 'completed'
+                        : frame?.leg && pos === delivered + 1
+                          ? 'upcoming'
+                          : '')
+                    }
+                    onMouseEnter={() => highlight(s.index)}
+                    onMouseLeave={() => highlight(null)}
+                  >
+                    <button className="entry" onClick={() => edit(s.index)}>
+                      <div className={'number ' + (!s.index ? 'warehouse' : '')}>
+                        {!s.index ? <Warehouse /> : pos <= delivered ? <Check /> : pos}
+                      </div>
+                      <div className="detail">
+                        <strong>
+                          {!s.index && pos ? (loop ? 'Return to hub' : 'End of route') : s.name}
+                        </strong>
+                        <small>
+                          {scenario?.priority.includes(stops[s.index]) && pos > delivered ? (
+                            <b className="urgent">Urgent · </b>
+                          ) : null}
+                          {pos ? (
+                            !s.index ? (
+                              'Finish'
+                            ) : s.weight_kg ? (
+                              kg(s.weight_kg)
+                            ) : (
+                              <b className="urgent">Add weight</b>
+                            )
+                          ) : (
+                            'Starting point'
+                          )}
+                          {!statuses && pos > 0 && ' · ' + dist(s.distance)}
+                        </small>
+                      </div>
+                      {statuses && s.index !== 0 ? (
+                        <span className={'pkgStatus s' + statuses[s.index].replace(' ', '')}>
+                          {statuses[s.index]}
+                        </span>
+                      ) : (
+                        <time>{s.arrival}</time>
+                      )}
+                      <ChevronRight />
+                    </button>
+                    {canEdit && !optimized && s.index !== 0 && (
+                      <div className="arrows">
                         <button
-                          key={target}
-                          disabled={!route || !count}
-                          className={target === mode ? 'active' : ''}
-                          aria-pressed={target === mode}
-                          onClick={() => run(target)}
-                          title={'Play ' + target + ' route'}
+                          title="Move up"
+                          disabled={s.index === 1}
+                          onClick={() => move(s.index, -1)}
                         >
-                          <Play fill="currentColor" />
-                          {target === 'optimized' ? 'Optimized' : 'Original'}
+                          <ArrowUp />
                         </button>
-                      ))}
-                    </div>
+                        <button
+                          title="Move down"
+                          disabled={s.index === count}
+                          onClick={() => move(s.index, 1)}
+                        >
+                          <ArrowDown />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              {(!saved || !stored) && (
+                <p className="error">Browser storage unavailable. Export to save.</p>
+              )}
+              {error && (
+                <p className="error">
+                  {error}
+                  <button onClick={retry}>Retry</button>
+                </p>
+              )}
+              {loading && <p role="status">Computing paths…</p>}
+            </div>
+            <div className="bottom">
+              {!partner ? (
+                <>
+                  <button
+                    className="primary"
+                    onClick={() => csv('routex-sample.csv', defaults.stops)}
+                  >
+                    <Download />
+                    Download sample CSV
+                  </button>
+                  <p>One depot · Up to 50 packages</p>
+                </>
+              ) : scenario ? (
+                <>
+                  <button className="primary" onClick={() => open({ kind: 'history' })}>
+                    <Clock3 />
+                    Event history ({scenario.changes.length}) <ArrowRight />
+                  </button>
+                  <p>Simulation only · Saved plan unchanged</p>
+                </>
+              ) : active ? (
+                <>
+                  <button className="primary" onClick={() => switchTo(false)}>
+                    <Warehouse />
+                    Warehouse manager
+                    <ArrowRight />
+                  </button>
+                  <p>
+                    {complete(active)
+                      ? 'Batch complete'
+                      : 'Only confirmed drops count as delivered'}
+                  </p>
+                </>
+              ) : canDrive ? (
+                <>
+                  <button
+                    className="primary"
+                    disabled={!route}
+                    onClick={() => open({ kind: 'start' })}
+                  >
+                    <ClipboardCheck />
+                    Start deliveries
+                    <ArrowRight />
+                  </button>
+                  <div className="batchLinks">
                     <button
-                      disabled={!route || !count}
-                      className={'auto' + (auto ? ' comparing' : '')}
-                      aria-pressed={auto}
-                      onClick={() => run('original', true)}
+                      className="compareLink"
+                      disabled={!route}
+                      onClick={() => open({ kind: 'compare' })}
                     >
-                      <FastForward fill="currentColor" /> Auto Compare
+                      Compare algorithms <ArrowUpRight />
+                    </button>
+                    <button
+                      className="compareLink"
+                      disabled={busy}
+                      onClick={() => open({ kind: 'release' })}
+                    >
+                      Release batch
                     </button>
                   </div>
-                  {adding ? (
-                    <button className="hint" onClick={() => place(false)}>
-                      <MapPin />
-                      Select a point on the map <X />
-                    </button>
-                  ) : (
-                    !scenario && (
-                      <button
-                        disabled={count >= 50}
-                        className="onmap"
-                        title="Add stop on map"
-                        aria-label="Add stop on map"
-                        onClick={add}
-                      >
-                        <MapPinPlus />
+                </>
+              ) : (
+                <>
+                  <button className="primary" onClick={() => open({ kind: 'vehicle' })}>
+                    <Truck />
+                    {profile ? 'Change vehicle' : 'Vehicle settings'} <ArrowRight />
+                  </button>
+                  <p>
+                    {remaining.length} available in the pool
+                    {offer ? ' · ' + offer.ids.length + ' suggested' : ''}
+                  </p>
+                </>
+              )}
+            </div>
+          </aside>
+          <section className="workspace">
+            <div className="canvas">
+              <div className="mapArea">
+                <StreetMap
+                  geo={geo}
+                  statuses={statuses}
+                  dark={dark}
+                  timeline={playback.timeline}
+                  frame={frame}
+                  running={playback.running}
+                  compact={compact}
+                  result={result}
+                  stops={stops}
+                  mode={mode}
+                  hot={hover}
+                  select={edit}
+                  add={selectPoint}
+                  disruptions={scenario?.disruptions}
+                  priority={scenario?.priority}
+                  eligible={eligible}
+                  adding={adding || !!picking}
+                />
+                {picking ? (
+                  <button
+                    className="pickHint"
+                    onClick={() => open({ kind: 'inject', selected: picking })}
+                  >
+                    <MapPin />
+                    {problem ||
+                      (picking.kind === 'new'
+                        ? 'Choose a delivery location'
+                        : 'Choose a highlighted road')}{' '}
+                    <X />
+                  </button>
+                ) : (
+                  <>
+                    {canDrive && !active ? (
+                      <div className="switch">
+                        <div>
+                          {(['original', 'optimized'] as const).map((target) => (
+                            <button
+                              key={target}
+                              disabled={!route || !count}
+                              className={target === mode ? 'active' : ''}
+                              aria-pressed={target === mode}
+                              onClick={() => run(target)}
+                              title={'Play ' + target + ' route'}
+                            >
+                              <Play fill="currentColor" />
+                              {target === 'optimized' ? 'Optimized' : 'Original'}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          disabled={!route || !count}
+                          className={'auto' + (auto ? ' comparing' : '')}
+                          aria-pressed={auto}
+                          onClick={() => run('original', true)}
+                        >
+                          <FastForward fill="currentColor" /> Auto Compare
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mapCaption">
+                        <MapPin />
+                        {!partner
+                          ? pool
+                            ? 'Package locations'
+                            : 'Warehouse route'
+                          : active
+                            ? 'Optimized route'
+                            : offer
+                              ? 'Batch preview'
+                              : 'Available stops'}
+                        <span>·</span>
+                        {start}
+                      </div>
+                    )}
+                    {adding ? (
+                      <button className="hint" onClick={() => place(false)}>
+                        <MapPin />
+                        Select a point on the map <X />
                       </button>
-                    )
-                  )}
-                  {!adding && route && !!count && (
-                    <div className="legend">
-                      <i />
-                      {scenario ? 'Replanned' : optimized ? 'Optimized' : 'Original'}
-                      {frame && (
-                        <>
-                          <i />
-                          Travelled
-                        </>
-                      )}
+                    ) : (
+                      canEdit && (
+                        <button
+                          disabled={count >= 50}
+                          className="onmap"
+                          title="Add stop on map"
+                          aria-label="Add stop on map"
+                          onClick={add}
+                        >
+                          <MapPinPlus />
+                        </button>
+                      )
+                    )}
+                    {statuses && !partner && (
+                      <div className="legend stateKey">
+                        {['Available', 'Reserved', 'On route', 'Delivered'].map((s) => (
+                          <span key={s}>
+                            <i data-state={s} />
+                            {s}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {!statuses && !adding && route && !!count && (
+                      <div className="legend">
+                        <i />
+                        {scenario ? 'Replanned' : optimized ? 'Optimized' : 'Input order'}
+                        {frame && (
+                          <>
+                            <i />
+                            Travelled
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+              {!adding && !picking && !partner && (
+                <WarehousePanel
+                  pool={pool}
+                  upload={() => open({ kind: 'import' })}
+                  publish={() => publish(draft)}
+                  details={() => open({ kind: 'activity' })}
+                  ready={!!route && !!count && !missing && !busy}
+                  missing={missing}
+                  open={() => switchTo(true)}
+                />
+              )}
+              {partner && !job && (
+                <PartnerPanel
+                  profile={profile}
+                  offer={offer}
+                  choose={() => open({ kind: 'vehicle' })}
+                  accept={accept}
+                  disabled={!route || busy || !!matching.offline}
+                  reject={() => {
+                    matching.reject();
+                    notify('Batch rejected. Packages are still available to other riders.');
+                  }}
+                  available={remaining.length}
+                  canRetry={matching.canRetry}
+                  retry={matching.clear}
+                />
+              )}
+              {active && frame && (
+                <DeliveryPanel
+                  job={active}
+                  frame={frame}
+                  confirm={() => open({ kind: 'confirm' })}
+                  another={() => {
+                    matching.another();
+                    playback.reset('optimized');
+                  }}
+                />
+              )}
+              {!adding && !picking && result && canDrive && !active && (
+                <SimulationPanel
+                  playback={playback}
+                  inject={() => open({ kind: 'inject' })}
+                  history={() => open({ kind: 'history' })}
+                  startMinutes={startMinutes}
+                  compact={compact}
+                  collapse={() => collapse(!compact)}
+                />
+              )}
+            </div>
+            <div className="metrics">
+              {statuses && stats ? (
+                <>
+                  <div>
+                    <span>
+                      <Package />
+                      Available
+                    </span>
+                    <b>{stats.available}</b>
+                  </div>
+                  <div>
+                    <span>
+                      <Truck />
+                      With riders
+                    </span>
+                    <b>{stats.claimed}</b>
+                  </div>
+                  <div>
+                    <span>
+                      <Weight />
+                      Open load
+                    </span>
+                    <b>{kg(stats.weight)}</b>
+                  </div>
+                  <div>
+                    <span>
+                      <Check />
+                      Delivered
+                    </span>
+                    <b>
+                      {stats.delivered} / {stats.total}
+                    </b>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <span>
+                      <Route />
+                      Total distance
+                    </span>
+                    <b>{route ? km(route.meters) : '—'}</b>
+                  </div>
+                  <div>
+                    <span>
+                      <Clock3 />
+                      Est. duration
+                    </span>
+                    <b>{route ? Math.round(elapsed) + ' min' : '—'}</b>
+                  </div>
+                  {canDrive ? (
+                    <div>
+                      <span>
+                        <Fuel />
+                        Est. fuel cost
+                      </span>
+                      <b>{timeline ? money(timeline.cost) : '—'}</b>
                     </div>
+                  ) : (
+                    <div>
+                      <span>
+                        <Weight />
+                        Total load
+                      </span>
+                      <b>{!partner && missing ? '—' : kg(load)}</b>
+                    </div>
+                  )}
+                  {!canDrive ? (
+                    <div>
+                      <span>
+                        <Package />
+                        Packages
+                      </span>
+                      <b>{count}</b>
+                    </div>
+                  ) : (
+                    <button
+                      title={scenario ? 'Event history' : 'Compare algorithms'}
+                      className={scenario && impact > 0.5 ? 'delayed' : undefined}
+                      onClick={() => open({ kind: scenario ? 'history' : 'compare' })}
+                      disabled={!route}
+                    >
+                      <span>
+                        {scenario ? <Clock3 /> : <TrendingDown />}
+                        {scenario
+                          ? 'Trip time change'
+                          : optimized
+                            ? 'Distance saved'
+                            : 'Possible saving'}
+                      </span>
+                      <b>
+                        {scenario ? timeDelta(impact) : savedPct.toFixed(1) + '%'} <ArrowUpRight />
+                      </b>
+                    </button>
                   )}
                 </>
               )}
             </div>
-            {!adding && !picking && result && (
-              <SimulationPanel
-                playback={playback}
-                inject={() => open({ kind: 'inject' })}
-                history={() => open({ kind: 'history' })}
-                result={result}
-                startMinutes={startMinutes}
-                compact={compact}
-                collapse={() => collapse(!compact)}
-              />
-            )}
-          </div>
-          <div className="metrics">
-            <div>
-              <span>
-                <Route />
-                Total distance
-              </span>
-              <b>{route ? km(route.meters) : '—'}</b>
-            </div>
-            <div>
-              <span>
-                <Clock3 />
-                Est. duration
-              </span>
-              <b>{route ? Math.round(elapsed) + ' min' : '—'}</b>
-            </div>
-            <div>
-              <span>
-                <Fuel />
-                Est. fuel cost
-              </span>
-              <b>{route ? money(fuel(route.meters)) : '—'}</b>
-            </div>
-            <button
-              className={scenario && impact > 0.5 ? 'delayed' : undefined}
-              onClick={() => open({ kind: scenario ? 'history' : 'compare' })}
-              disabled={!route}
-            >
-              <span>
-                {scenario ? <Clock3 /> : <TrendingDown />}
-                {scenario ? 'Trip time change' : optimized ? 'Distance saved' : 'Possible saving'}
-              </span>
-              <b>
-                {scenario ? timeDelta(impact) : savedPct.toFixed(1) + '%'} <ArrowUpRight />
-              </b>
-            </button>
-          </div>
-        </section>
-      </main>
+          </section>
+        </main>
+      )}
       {modal && (
         <Dialog
           title={headings[modal.kind]}
@@ -712,6 +1190,124 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             if (!busy) close();
           }}
         >
+          {modal.kind === 'activity' && pool && <Activity pool={pool} />}
+          {modal.kind === 'release' && job && (
+            <form onSubmit={submit}>
+              <p>Return all {job.ids.length} packages to the pool for other riders to accept.</p>
+              <div className="foot">
+                <button className="primary" disabled={busy}>
+                  Release packages
+                </button>
+              </div>
+            </form>
+          )}
+          {modal.kind === 'riders' && (
+            <>
+              <p>
+                Choose a rider saved in this browser or create a new rider profile. Each rider can
+                reserve one batch at a time.
+              </p>
+              {matching.profiles.map((p) => (
+                <button
+                  className="block"
+                  key={p.key}
+                  onClick={() => {
+                    matching.choose(p.key);
+                    close();
+                    playback.reset('optimized');
+                    notify('');
+                  }}
+                >
+                  <span>
+                    {p.name} · {p.vehicle.name}
+                  </span>
+                  {p.key === profile?.key ? <Check /> : <ArrowRight />}
+                </button>
+              ))}
+              <button
+                className="primary"
+                onClick={() => {
+                  matching.choose(crypto.randomUUID());
+                  playback.reset('optimized');
+                  open({ kind: 'vehicle' });
+                  notify('');
+                }}
+              >
+                <Plus />
+                New rider
+              </button>
+            </>
+          )}
+          {modal.kind === 'vehicle' && !job && (
+            <VehicleForm
+              trip={pool?.trip ?? draft}
+              rider={profile}
+              save={(rider) => {
+                matching.save(rider);
+                playback.reset('optimized');
+                close();
+                collapse(false);
+                notify('');
+                window.scrollTo(0, 0);
+              }}
+            />
+          )}
+          {modal.kind === 'start' && job && (
+            <form onSubmit={submit}>
+              <p>
+                {job.partner} · {data.vehicle?.name} · {kg(load)}
+              </p>
+              <p>
+                Follow the optimized route and confirm each delivery at handover. Starting closes
+                the simulation and locks the vehicle and order for this batch.
+              </p>
+              <div className="foot">
+                <button className="primary" disabled={busy}>
+                  Start optimized route
+                  <ArrowRight />
+                </button>
+              </div>
+            </form>
+          )}
+          {modal.kind === 'confirm' && active && (
+            <form onSubmit={submit}>
+              <h3>{stops[nextId].name}</h3>
+              <p>
+                {nextId
+                  ? 'Confirm you handed over the ' +
+                    kg(stops[nextId].weight_kg!) +
+                    ' package at this stop.'
+                  : 'Confirm that you returned to the depot.'}
+              </p>
+              <div className="foot">
+                <button className="primary" disabled={busy}>
+                  <Check />
+                  {nextId ? 'Mark delivered' : 'Finish trip'}
+                </button>
+              </div>
+            </form>
+          )}
+          {modal.kind === 'details' && stops[modal.index] && (
+            <>
+              <h3>{stops[modal.index].name}</h3>
+              <p>
+                {modal.index
+                  ? kg(stops[modal.index].weight_kg!) + ' package · ' + service + ' min service'
+                  : 'Starting depot'}
+              </p>
+              <p>
+                {stops[modal.index].lat}, {stops[modal.index].lng}
+              </p>
+              <p>
+                {partner && job
+                  ? 'Reserved by ' + job.partner
+                  : pool && modal.index && !partner
+                    ? packageStatus(pool, modal.index)
+                    : 'Delivery pool'}{' '}
+                · Departure {start}
+              </p>
+            </>
+          )}
           {modal.kind === 'inject' && snapshot && (
             <EventForm
               snapshot={snapshot}
@@ -742,8 +1338,6 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                       [
                         ['speed', 'Average speed (km/h)', speed, 1, 150],
                         ['service', 'Minutes per drop', service, 0, 180],
-                        ['efficiency', 'Mileage (km/L)', efficiency, 1, 200],
-                        ['price', 'Fuel price (₹/L)', price, 0, 1000],
                       ] as const
                     ).map(([name, title, value, min, max]) => (
                       <label key={name}>
@@ -765,21 +1359,29 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     Return to depot
                   </label>
                   <p>
-                    Travel time and fuel costs are estimates. This offline model uses road lengths
-                    and one-way tags. It excludes traffic and turn restrictions.
+                    Travel times are estimates. The delivery partner selects a vehicle and traffic
+                    level before departure.
                   </p>
                 </>
               ) : modal.kind === 'import' ? (
                 <>
                   <p>
-                    Import up to 51 rows for the offline area. The first row is your depot. This
-                    replaces your current stops.
+                    Use 0 kg for the first row (depot) and a positive weight for each of up to 50
+                    deliveries. Import opens the pool automatically. Riders choose their vehicles
+                    and get nearby batches.
                   </p>
+                  {pool && (
+                    <p className="error">
+                      {hasActive(pool)
+                        ? 'Finish or release active batches before importing a new pool.'
+                        : 'Importing replaces the current pool, including its unclaimed packages and delivery history.'}
+                    </p>
+                  )}
                   <a href="/stops.csv" download>
                     Download sample CSV
                   </a>
                   <label>
-                    CSV with name, lat, lng
+                    CSV with name, lat, lng, weight_kg
                     <input type="file" accept=".csv" name="stops" required />
                   </label>
                 </>
@@ -796,6 +1398,19 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                       defaultValue={modal.point.name}
                     />
                   </label>
+                  {!(modal.kind === 'edit' && modal.index === 0) && (
+                    <label>
+                      Package weight (kg)
+                      <input
+                        required
+                        name="weight_kg"
+                        type="number"
+                        min="0.001"
+                        step="0.001"
+                        defaultValue={modal.point.weight_kg}
+                      />
+                    </label>
+                  )}
                   <div className="fields">
                     {(['lat', 'lng'] as const).map((k) => (
                       <label key={k}>
@@ -832,10 +1447,15 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     Remove
                   </button>
                 )}
-                <button className="primary" disabled={busy}>
+                <button
+                  className="primary"
+                  disabled={busy || (modal.kind === 'import' && !!pool && hasActive(pool))}
+                >
                   <Check />
                   {modal.kind === 'import'
-                    ? 'Import stops'
+                    ? pool
+                      ? 'Replace pool'
+                      : 'Import packages'
                     : modal.kind === 'new'
                       ? 'Add delivery'
                       : 'Save changes'}
@@ -859,7 +1479,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 </div>
               ))}
               <h3>
-                {km(delta)} shorter · {money(fuel(delta))} estimated fuel savings
+                {km(delta)} shorter · {money(Math.abs(costDifference))}{' '}
+                {costDifference >= 0 ? 'estimated fuel savings' : 'extra estimated fuel cost'}
               </h3>
               <p>
                 {result.exact
@@ -867,32 +1488,36 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   : 'Above 12 deliveries, 2-opt improves both the original and nearest-neighbour orders. The shorter result may still be suboptimal.'}{' '}
                 Stops snap to connected road vertices. Routes are for planning only.
               </p>
-              <button
-                className="primary"
-                disabled={!count}
-                onClick={() => {
-                  if (count) run(optimized ? 'original' : 'optimized');
-                  close();
-                }}
-              >
-                Simulate {optimized ? 'original' : 'optimized'} route <ArrowRight />
-              </button>
+              {!active && (
+                <button
+                  className="primary"
+                  disabled={!count}
+                  onClick={() => {
+                    if (count) run(optimized ? 'original' : 'optimized');
+                    close();
+                  }}
+                >
+                  Simulate {optimized ? 'original' : 'optimized'} route <ArrowRight />
+                </button>
+              )}
             </>
           )}
           {modal.kind === 'export' &&
-            exportsList.map(([type, label]) => (
-              <button key={type} className="block" onClick={() => exportFile(type)}>
-                {label}
-                <Download />
-              </button>
-            ))}
+            exportsList
+              .filter(([key]) => !statuses || key === 'input')
+              .map(([type, label]) => (
+                <button key={type} className="block" onClick={() => exportFile(type)}>
+                  {label}
+                  <Download />
+                </button>
+              ))}
           {modal.kind === 'reset' && (
             <>
               <p>Replace your current stops. You can undo one change.</p>
               <button className="block" onClick={() => commit({ ...data, stops: [data.stops[0]] })}>
                 Keep depot only <MapPinned />
               </button>
-              <button className="block" onClick={() => commit(defaults, 'optimized')}>
+              <button className="block" onClick={() => commit(defaults, 'original')}>
                 Restore sample route <RotateCcw />
               </button>
             </>

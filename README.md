@@ -1,8 +1,8 @@
 # RouteX
 
-RouteX plans and simulates deliveries for one van and up to 50 stops. Change a customer's priority, close a road or add a new address while the van is moving. RouteX recalculates the remaining trip and shows how the decision affects arrival times, distance and fuel cost.
+A warehouse manager uploads one weighted CSV. RouteX groups nearby packages into batches that fit each rider’s available capacity. Riders preview, accept or reject a suggestion, compare routes and confirm handovers. RouteX estimates fuel use as the vehicle unloads, and can simulate mid-trip changes on a local road network.
 
-[Run locally](#run-locally) · [Compare routes](#try-the-simulation) · [Inject an event](#replan-a-trip-in-progress) · [Explore the solver](#how-the-solver-works) · [Run the tests](#tests-and-benchmarks)
+[Run locally](#run-locally) · [Workflow diagram](docs/workflow.svg) · [Match deliveries](#match-deliveries) · [Compare routes](#try-the-simulation) · [Inject an event](#replan-a-trip-in-progress) · [Explore the solver](#how-the-solver-works) · [Run the tests](#tests-and-benchmarks)
 
 ![RouteX showing the van, completed stops and live estimates during Auto Compare](docs/preview.png)
 
@@ -10,7 +10,7 @@ The bundled map covers part of Indiranagar and Domlur in Bengaluru, India. The [
 
 ## Run locally
 
-Install Node.js 22.12+ (tested on Node 24), npm and a C++17 compiler. Use Apple's command line tools on macOS, g++ on Linux or MinGW-w64 on Windows. The compiler defaults to `c++`. Set `CXX` to the compiler executable if needed.
+Install Node.js 22.13+ with built-in SQLite (tested on Node 24), npm and a C++17 compiler. Use Apple's command line tools on macOS, g++ on Linux or MinGW-w64 on Windows. The compiler defaults to `c++`. Set `CXX` to the compiler executable if needed.
 
 ```sh
 git clone https://github.com/prataparyan/RouteX.git
@@ -19,7 +19,7 @@ npm ci
 npm start
 ```
 
-Open [localhost:4220](http://localhost:4220). The browser stores your plan and theme. Route calculations run on the bundled local Express server. Export the original stops CSV to keep a backup.
+Open [localhost:4220](http://localhost:4220). The browser stores the draft, rider profiles and theme. SQLite stores the shared delivery pool. Route calculations run on the bundled local Express server. Export the original stops CSV to keep a backup.
 
 | Command | Purpose |
 | --- | --- |
@@ -32,9 +32,77 @@ Open [localhost:4220](http://localhost:4220). The browser stores your plan and t
 
 Vite reloads client changes during development. Node runs the server and scripts directly from TypeScript using its built-in type stripping. Restart after editing C++ or server files. Set PORT to change the port. The default binding is loopback.
 
+## Match deliveries
+
+1. Choose **Warehouse manager → Import CSV → Import packages**. A valid weighted CSV immediately opens a shared pool. To try the bundled 100 kg sample, choose **Use displayed packages** on the initial screen. The manager never needs to select a rider.
+2. Open **Delivery partner → Select vehicle**. Enter a rider name, choose a vehicle, check its available capacity in kg and select **Find my batch**. A motorcycle with 50 kg free gets five nearby packages weighing 50 kg on a fresh sample pool.
+3. Review the proposed stops, road distance, ETA and weight. **Reject** skips that exact combination for this rider in this tab. Other riders can still claim those packages. **Review rejected batches** resets the list when alternatives run out. **Accept batch** reserves the entire group. Until departure, **Release batch** puts those packages back.
+4. Use **Switch rider → New rider** to try another vehicle against the remaining pool. Open a second tab to keep the warehouse dashboard visible. Availability and handovers refresh automatically.
+5. With a reserved batch, choose **Start simulation** for a preview or **Start deliveries** to lock the optimized order. Use **Confirm delivery → Mark delivered** at each handover and confirm the depot return on round trips. **Find another batch** looks for a second trip. A simulation cannot confirm a package.
+6. Warehouse markers and the list distinguish available, reserved, on-route and delivered packages. **Batch activity** shows the rider, vehicle, delivery count and remaining load for each batch.
+
+![Nearby motorcycle batch with capacity, route and accept or reject controls](docs/matching.png)
+
+### How matching works
+
+The [matcher](src/matching.ts) removes claimed and delivered rows. Each eligible delivery is tried as a centre. The matcher visits neighbours within 1.5 km of the centre in increasing straight-line distance and adds whole packages that still fit. It skips oversized packages and uses the CSV row index to distinguish repeated names and coordinates.
+
+For each distinct package set, the score combines capacity use (55%), share of eligible stops (30%) and compactness (15%). Compactness falls linearly from one to zero as the farthest included stop approaches the radius. These are adjustable heuristic choices. The existing road solver then finds the driving path and stop order for the suggested batch. The radius measures proximity between delivery addresses, independent of rider GPS.
+
+For preset vehicles, available capacity may be set below the preset limit. A custom vehicle requires a rider-declared available capacity and has no preset ceiling. Packages that fit no vehicle stay available. Each rider profile can hold one unfinished batch at a time.
+
+![Warehouse view of two riders and the remaining pool](docs/warehouse.png)
+
+### Shared state and reservations
+
+The [pool API](pool.ts) serves the current manifest at `GET /api/pool`. Posting a publish, accept, release, start or confirm operation updates a SQLite snapshot. Acceptance recalculates eligible groups inside a write transaction. If two riders request overlapping packages, one reservation wins and the other receives HTTP 409. Previewing and rejecting do not reserve any rows. Completion updates survive server restarts.
+
+The local server stores one pool in `routex.sqlite` next to the project. Set `ROUTEX_DB` to choose a different database file. The warehouse can replace a pool only once all reservations are released or completed. Replacement clears its outstanding packages and history. Legacy browser assignments remain separate from the shared pool.
+
+This is a local demonstration. Rider profiles are browser-based and the role switcher has no account authentication. Use the same browser profile to resume an accepted batch. Keep the server on loopback and avoid clearing browser storage during a run.
+
+### Package CSV
+
+Use a header followed by one depot row with zero weight and up to 50 delivery rows. Each delivery row represents a package with its own positive weight in kilograms, to the nearest gram. Multiple rows can share a location. The total weight must fit on the selected vehicle at departure.
+
+```csv
+name,lat,lng,weight_kg
+Indiranagar hub,12.97065,77.6326,0
+12th Main,12.97016,77.6465,20
+CMH Road,12.9785,77.6353,5
+```
+
+[Download the full 100 kg sample](public/stops.csv). When there is no active pool, legacy files with only `name,lat,lng` open as drafts. Enter missing weights before publishing. Invalid rows leave the last usable draft in place.
+
+### Vehicle and fuel model
+
+These values are simulation presets. Use measured mileage and check the actual vehicle rating before planning a load.
+
+| Vehicle | Base km/L | Package limit | No penalty through | Mileage loss per extra 5 kg |
+| --- | ---: | ---: | ---: | ---: |
+| Scooter | 60 | 30 kg | 10 kg | 5% |
+| Motorcycle | 50 | 50 kg | 20 kg | 3% |
+| Petrol car | 20 | 200 kg | 75 kg | 2% |
+| Diesel car | 25 | 250 kg | 100 kg | 2% |
+| Delivery van | 15 | 500 kg | 75 kg | 1.25% |
+| Mini truck | 10 | 1,000 kg | 250 kg | 0.75% |
+| Custom | Enter mileage | Rider-declared | Enter threshold | Enter percentage |
+
+The [vehicle model](src/manifest.ts) multiplies base mileage by condition, traffic efficiency and a compounding load factor. Excellent, good, average and poor condition retain 100%, 95%, 85% and 75% of base mileage respectively.
+
+| Traffic | Speed retained | Mileage retained |
+| --- | ---: | ---: |
+| Clear | 100% | 100% |
+| Moderate | 70% | 85% |
+| Heavy | 40% | 65% |
+| Severe | 15% | 45% |
+| Blocked | Road removed | Reroute |
+
+Each full 5 kg above the threshold adds one penalty step. The sample van leaves with five steps, giving 15 × 0.9875⁵ ≈ 14.09 km/L in clear traffic. After unloading 15 kg at Domlur it has two steps left. For each road segment RouteX divides kilometres by that segment’s effective km/L, adds the litres and multiplies by the fuel price. It charges no fuel during stops or repairs. Fuel estimates do not affect stop order.
+
 ## Try the simulation
 
-1. Choose **Original** or **Optimized** to play that order immediately. **Start simulation** plays the selected order. The sample starts with the optimized route selected.
+1. After accepting the full sample with a delivery van, choose **Original** or **Optimized** to play that order immediately. **Start simulation** plays the selected order. The sample starts with the optimized route selected.
 2. Set the playback speed to **120×** and click **Auto Compare** to watch both sample trips in about one minute. You can pause, resume, restart or change the playback speed at any point. The 1×, 10×, 30×, 60× and 120× settings change only how fast the simulation plays. Restart during Auto Compare starts the pair again.
 3. Watch the van follow the road vertices. Grey lines show travelled roads. Green markers indicate completed deliveries. The dashboard tracks simulated time, distance, fuel use, cost and the next stop. It sits below the map on narrow screens.
 4. Finish both runs in either order to see the comparison. With the default sample, the original trip is 18.63 km and the optimized trip is 8.21 km. Both include eight three-minute deliveries and a return to the hub.
@@ -43,10 +111,10 @@ Vite reloads client changes during development. Node runs the server and scripts
 | --- | ---: | ---: |
 | Distance | 18.63 km | 8.21 km |
 | Estimated duration | 1h 14m 49s | 46m 24s |
-| Fuel used | 1.33 L | 0.59 L |
-| Estimated fuel cost | ₹135.73 | ₹59.83 |
+| Fuel used | 1.25 L | 0.55 L |
+| Estimated fuel cost | ₹127.64 | ₹56.40 |
 
-The sample uses 22 km/h, 14 km/L and ₹102 per litre. Both runs use the same settings. The optimized route saves **55.9% of the distance** for this particular stop order.
+The sample uses the delivery van in excellent condition with clear traffic, 22 km/h, 15 km/L base mileage and ₹102 per litre. Both runs use the same settings. The optimized route saves **55.9% of the distance** for this particular stop order.
 
 <details>
 <summary>View the final comparison in dark mode</summary>
@@ -68,10 +136,10 @@ In the run below, Double Road moved from **09:42 to 09:25**. Serving that custom
 | Event | Effect on the simulation |
 | --- | --- |
 | Prioritize a customer | Send the driver to an existing pending stop next. The newest request goes first, followed by earlier urgent requests. |
-| Add urgent delivery | Name a new destination and select a location on the map. The trip can contain up to 50 deliveries. |
-| Cancel delivery | Skip a pending stop. Completed deliveries and a handover already in progress are protected. |
+| Add urgent delivery | Enter a weight and destination. The pickup happens at the current position if the vehicle has room. Earlier fuel use stays fixed. |
+| Cancel delivery | Skip a pending stop. The package stays on board until the vehicle returns to the depot. |
 | Block a road | Close the selected upcoming section in both directions. Red dashes mark the closure. |
-| Introduce traffic | Reduce speed to 25% on the selected section, shown in amber. The solver can choose a faster detour. |
+| Introduce traffic | Increase congestion on an upcoming section. The worse of local and background traffic applies once. The solver can choose a faster detour. |
 | Vehicle breakdown | Hold the van for 1–180 simulated minutes. The clock advances while distance and fuel stay constant. |
 
 For a closure or traffic event, choose an upcoming road from the list or select **Choose on map** and click a highlighted section. You can apply several events in one run. A closed section stays closed for the rest of that run.
@@ -91,8 +159,8 @@ Events last for the current simulation. Applying one exits Auto Compare because 
 
 ## Customize the plan
 
-- Open the departure and trip type row under **Route stops** to change speed, service duration, departure time, mileage, fuel price or the return leg. Changes to the trip clear earlier simulation results.
-- In **Original** mode, reorder deliveries with the arrows. Choose **Add stop** and click a road on the map, or select a stop to edit or remove it. You can also import a CSV or restore the sample with the reset button.
+- Before opening the pool, use **Trip settings** under **Packages** for departure time, base speed, minutes per drop and depot return. The rider can adjust speed, fuel price, mileage, condition and traffic in **Vehicle settings** before accepting a batch.
+- In the warehouse draft, reorder deliveries with the arrows. Choose **Add stop** and click a road on the map, or select a stop to edit or remove it. You can also import a CSV or restore the sample with the reset button.
 - Select **Compare algorithms** to inspect the greedy, 2-opt and exact distances. Export an itinerary, GeoJSON for a mapping tool or the original stop list.
 - Use the moon or sun button to switch between light mode and a black background with charcoal panels and grey streets. The theme persists across reloads.
 
@@ -100,7 +168,7 @@ The [simulation](src/simulation.ts) interpolates between actual road vertices us
 
 ## Data and assumptions
 
-[stops.csv](public/stops.csv) has name, lat and lng columns. Row one is the depot. Remaining rows are delivery stops in the input order. The example names and destinations are illustrative. The street geometry comes from OpenStreetMap.
+[stops.csv](public/stops.csv) has name, lat, lng and weight_kg columns. Row one is the depot. Remaining rows are delivery stops in the input order. The example names and destinations are illustrative. The street geometry comes from OpenStreetMap.
 
 Coordinates are snapped to a vertex in the largest strongly connected part of the directed street graph. The UI displays the snap distance when you edit a stop. Points outside the area or farther than 250 m from a connected vertex are rejected. Two deliveries can share a road vertex. Each still incurs a separate service time.
 
@@ -117,7 +185,7 @@ Traffic and breakdowns are simulated. RouteX has no live traffic or GPS feed and
 
 The [dispatch logic](src/dispatch.ts) retains the completed route and the portion leading to the next usable junction. Only pending stops, the current junction, the original depot, priority count and road changes go to the server. Each request builds its own road weights. The C++ solver visits the urgent stops in the requested order, then optimizes the remaining visits with the original depot as the optional finish. The exact solver applies when at most 12 stops remain free to reorder. With traffic enabled, the objective is estimated driving time, so the fastest route may be longer.
 
-The [timeline](src/simulation.ts) tracks cumulative travel cost separately from physical distance. Congestion increases time without inflating distance or fuel use. Breakdown intervals pause driving and service time.
+The [timeline](src/simulation.ts) tracks cumulative travel cost separately from physical distance. Congestion lowers speed and fuel efficiency on the affected section. Distance still uses the physical road lengths. Breakdown intervals pause driving and service time.
 
 ### API
 
@@ -133,13 +201,13 @@ The [timeline](src/simulation.ts) tracks cumulative travel cost separately from 
 }
 ```
 
-For a live update, include an optional `dispatch` object with `origin` (a connected graph vertex), `priority` (number of mandatory first deliveries), and `disruptions` (objects with a road index and a `kind` of `block` or `traffic`). The first stop is still the depot. A live response adds `rerouted: true` and per-edge physical metres and travel weights. The route legs cover the remaining journey. The client joins them to the preserved trip history.
+For a live update, include an optional `dispatch` object with `origin` (a connected graph vertex), `priority` (number of mandatory first deliveries), and `disruptions` (objects with a road index and a `kind` of `block` or `traffic`). Use `background` for trip traffic and `level` on a traffic disruption for `Moderate`, `Heavy` or `Severe` congestion. The first stop is still the depot. A live response adds `rerouted: true` and per-edge physical metres, travel weights and optional fuel factors. The route legs cover the remaining journey. The client joins them to the preserved trip history.
 
 ## Tests and benchmarks
 
-Run `npm test` for the 24 automated tests and `npm run benchmark` to reproduce the sample and seeded trials. The [GitHub Actions workflow](.github/workflows/check.yml) runs the test suite and production build on pushes and pull requests.
+Run `npm test` for the automated tests and `npm run benchmark` to reproduce the sample and seeded trials. The [GitHub Actions workflow](.github/workflows/check.yml) runs the test suite and production build on pushes and pull requests.
 
-The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
+The [matching and pool tests](test/pool.test.ts) verify nearby grouping, multiple riders, duplicate destinations, capacity enforcement, concurrent claims, release, second trips and restart recovery. The [manifest tests](test/manifest.test.ts) cover CSV validation, assignment isolation, vehicle limits, load changes, order enforcement, congestion and fuel across pickups and cancellations. The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
 
 With the included eight delivery points, the sample input order produces a 55.9% distance reduction. Across 15 seeded permutations of those same points the median reduction is 43.6%. This measures sensitivity to visit order on one local network. It cannot establish savings across a fleet. Benchmark timings include snapping, native process startup, graph transfer and decoding.
 

@@ -1,0 +1,569 @@
+import { useState, type FormEvent } from 'react';
+import {
+  ArrowRight,
+  Check,
+  PackageCheck,
+  Package,
+  Truck,
+  Warehouse,
+  MapPin,
+  Boxes,
+  ClipboardCheck,
+  ChevronRight,
+} from 'lucide-react';
+import {
+  type Assignment,
+  type Vehicle,
+  validWeight,
+  complete,
+  conditions,
+  drivingSpeed,
+  kg,
+  mileage,
+  presets,
+  remainingLoad,
+  totalLoad,
+  traffic,
+} from './manifest.ts';
+import { poolTotals, type Pool, type Rider, type Offer, hasActive } from './matching.ts';
+import type { Trip } from './utils.ts';
+import { money } from './format.ts';
+import type { Frame } from './simulation.ts';
+
+export function Roles({
+  partner,
+  change,
+  disabled,
+}: {
+  partner: boolean;
+  change: (partner: boolean) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div className="roles" role="group" aria-label="Workspace">
+      <button disabled={disabled} aria-pressed={!partner} onClick={() => change(false)}>
+        <Warehouse />
+        Warehouse manager
+      </button>
+      <button disabled={disabled} aria-pressed={partner} onClick={() => change(true)}>
+        <Truck />
+        Delivery partner
+      </button>
+    </div>
+  );
+}
+
+export function WarehousePanel({
+  pool,
+  missing,
+  ready,
+  open,
+  publish,
+  upload,
+  details,
+}: {
+  pool?: Pool | null;
+  missing: number;
+  ready: boolean;
+  open: () => void;
+  publish: () => void;
+  upload: () => void;
+  details: () => void;
+}) {
+  const summary = pool && poolTotals(pool);
+  const live = pool?.batches.filter((b) => !complete(b)) ?? [];
+  return (
+    <section className="panel handoff" aria-label="Delivery pool">
+      <header>
+        <Boxes />
+        <h2>Delivery pool</h2>
+        <span className="status">
+          {summary
+            ? summary.total === summary.delivered && !hasActive(pool!)
+              ? 'Complete'
+              : 'Live'
+            : 'Preview'}
+        </span>
+      </header>
+      {summary ? (
+        <>
+          <div className="loadLine">
+            <span>{summary.total} packages</span>
+            <b>{kg(totalLoad(pool.trip.stops))} total</b>
+          </div>
+          <progress aria-label="Warehouse progress" max={summary.total} value={summary.delivered} />
+          <p>
+            {live.length
+              ? live.length +
+                ' active ' +
+                (live.length === 1 ? 'batch' : 'batches') +
+                ' · ' +
+                summary.available +
+                ' unclaimed'
+              : summary.available
+                ? 'Riders can now request nearby packages.'
+                : 'Every package has been delivered.'}
+          </p>
+          {pool.batches.length > 0 && (
+            <button className="activeBatch" onClick={details}>
+              <PackageCheck />
+              <span>
+                <strong>Batch activity</strong>
+                <small>
+                  {pool.batches.length} accepted · {summary.delivered} / {summary.total} delivered
+                </small>
+              </span>
+              <ChevronRight />
+            </button>
+          )}
+          <button className="primary" onClick={open}>
+            <Truck />
+            Open rider view <ArrowRight />
+          </button>
+        </>
+      ) : (
+        <>
+          <p>Upload a weighted CSV. Riders get nearby packages that fit their vehicles.</p>
+          {missing > 0 && (
+            <p className="error">Add weights to {missing} stops before publishing.</p>
+          )}
+          <button className="primary" onClick={upload}>
+            Upload packages <ArrowRight />
+          </button>
+          <button className="compareLink" onClick={publish} disabled={!ready}>
+            Use displayed packages
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+export function Activity({ pool }: { pool: Pool }) {
+  return (
+    <div className="batchList">
+      {pool.batches.map((b) => (
+        <article key={b.id}>
+          <h3>
+            {b.partner} · {b.trip.vehicle?.name}
+          </h3>
+          <span>
+            {complete(b) ? 'Completed' : b.order ? 'On route' : 'Reserved'} · {b.confirmed.length}/
+            {b.ids.length} delivered · {kg(remainingLoad(b))} left
+          </span>
+          <p>{b.ids.map((id) => pool.trip.stops[id].name).join(' · ')}</p>
+        </article>
+      ))}
+    </div>
+  );
+}
+export function VehicleForm({
+  trip,
+  rider,
+  save,
+}: {
+  trip: Trip;
+  rider?: Rider;
+  save: (profile: Rider) => void;
+}) {
+  const v = rider?.vehicle;
+  const [riderName, setRiderName] = useState(rider?.name ?? '');
+  const [available, setAvailable] = useState(String(v?.availableKg ?? ''));
+  const [type, setType] = useState(v ? (v.capacity === null ? 'custom' : v.name) : '');
+  const preset = presets.find((p) => p.name === type);
+  const custom = type === 'custom';
+  const [name, setName] = useState(v?.capacity === null ? v.name : '');
+  const [base, setBase] = useState(rider ? String(rider.efficiency) : '');
+  const [threshold, setThreshold] = useState(String(v?.capacity === null ? v.threshold : ''));
+  const [loss, setLoss] = useState(String(v?.capacity === null ? v.loss : ''));
+  const [condition, setCondition] = useState<Vehicle['condition']>(v?.condition ?? 'Excellent');
+  const [level, setLevel] = useState<Vehicle['traffic']>(v?.traffic ?? 'Clear');
+  const [speed, setSpeed] = useState(String(rider?.speed ?? trip.speed));
+  const vehicle: Vehicle = {
+    availableKg: Number(available),
+    name: preset?.name ?? name.trim(),
+    capacity: preset?.capacity ?? null,
+    threshold: preset?.threshold ?? Number(threshold),
+    loss: preset?.loss ?? Number(loss),
+    condition,
+    traffic: level,
+  };
+  const data = { ...trip, vehicle, speed: Number(speed), efficiency: Number(base) };
+  const load = Number(available);
+  const error =
+    type && available && (!validWeight(load) || (preset && load > preset.capacity))
+      ? preset
+        ? 'Enter a positive available load up to ' +
+          kg(preset.capacity) +
+          ' for this ' +
+          preset.name.toLowerCase() +
+          '.'
+        : 'Enter a positive available load in kg.'
+      : '';
+
+  const valid =
+    type &&
+    riderName.trim() &&
+    validWeight(load) &&
+    !error &&
+    (!custom || !!(vehicle.name && threshold && loss)) &&
+    Number(base) > 0 &&
+    Number(speed) > 0;
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (valid)
+      save({
+        name: riderName.trim(),
+        vehicle,
+        speed: data.speed,
+        efficiency: data.efficiency,
+        price: Number(new FormData(e.currentTarget).get('price')),
+      });
+  }
+  return (
+    <form className="eventForm vehicleForm" onSubmit={submit}>
+      <label>
+        Rider name
+        <input
+          required
+          name="partner"
+          maxLength={40}
+          value={riderName}
+          onChange={(e) => setRiderName(e.target.value)}
+          placeholder="Your name"
+        />
+      </label>
+      <label>
+        Vehicle
+        <select
+          name="vehicle"
+          required
+          value={type}
+          onChange={(e) => {
+            const choice = e.target.value;
+            setType(choice);
+            setAvailable(
+              String(
+                choice === (v?.capacity === null ? 'custom' : v?.name)
+                  ? v?.availableKg
+                  : (presets.find((p) => p.name === choice)?.capacity ?? ''),
+              ),
+            );
+            setBase(
+              choice === (v?.capacity === null ? 'custom' : v?.name)
+                ? String(rider?.efficiency)
+                : String(presets.find((p) => p.name === choice)?.mileage ?? ''),
+            );
+          }}
+        >
+          <option value="" disabled>
+            Choose a vehicle
+          </option>
+          {presets.map((p) => (
+            <option key={p.name} value={p.name}>
+              {p.name} · {kg(p.capacity)} max
+            </option>
+          ))}
+          <option value="custom">Custom vehicle</option>
+        </select>
+      </label>
+      {type && (
+        <label>
+          Available capacity (kg)
+          <input
+            name="availableKg"
+            type="number"
+            min="0.001"
+            step="0.001"
+            required
+            max={preset?.capacity}
+            value={available}
+            onChange={(e) => setAvailable(e.target.value)}
+            placeholder="Usable load for this trip"
+          />
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {custom && (
+        <>
+          <label>
+            Vehicle name
+            <input
+              required
+              name="customName"
+              maxLength={35}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <div className="fields">
+            <label>
+              Unaffected up to (kg)
+              <input
+                required
+                type="number"
+                min={0}
+                step="0.001"
+                name="threshold"
+                value={threshold}
+                onChange={(e) => setThreshold(e.target.value)}
+              />
+            </label>
+            <label>
+              Loss per 5 kg (%)
+              <input
+                required
+                type="number"
+                min={0}
+                max={99.99}
+                step="0.01"
+                name="loss"
+                value={loss}
+                onChange={(e) => setLoss(e.target.value)}
+              />
+            </label>
+          </div>
+          <small>Set your own available capacity within the vehicle’s actual payload rating.</small>
+        </>
+      )}
+      <div className="fields" hidden={!type || !!error}>
+        <label>
+          Base mileage (km/L)
+          <input
+            required
+            type="number"
+            min={0.01}
+            step="0.01"
+            name="efficiency"
+            value={base}
+            onChange={(e) => setBase(e.target.value)}
+          />
+        </label>
+        <label>
+          Vehicle condition
+          <select
+            name="condition"
+            value={condition}
+            onChange={(e) => setCondition(e.target.value as Vehicle['condition'])}
+          >
+            {Object.entries(conditions).map(([k, x]) => (
+              <option key={k} value={k}>
+                {k} · {x * 100}%
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Traffic
+          <select
+            name="traffic"
+            value={level}
+            onChange={(e) => setLevel(e.target.value as Vehicle['traffic'])}
+          >
+            {Object.keys(traffic).map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Base speed (km/h)
+          <input
+            name="speed"
+            required
+            type="number"
+            min={1}
+            max={150}
+            step="0.1"
+            value={speed}
+            onChange={(e) => setSpeed(e.target.value)}
+          />
+        </label>
+        <label className="priceField">
+          Fuel price (₹/L)
+          <input
+            name="price"
+            required
+            type="number"
+            min={0}
+            max={1000}
+            step="0.01"
+            defaultValue={rider?.price ?? trip.price}
+          />
+        </label>
+      </div>
+      {valid && (
+        <>
+          <div className="loadLine">
+            <span>At full available load</span>
+            <b>
+              {mileage(data, load).toFixed(2)} km/L · {drivingSpeed(data).toFixed(1)} km/h
+            </b>
+          </div>
+          <p>
+            {level} traffic uses {Math.round(traffic[level].speed * 100)}% speed and{' '}
+            {Math.round(traffic[level].efficiency * 100)}% mileage. Above {kg(vehicle.threshold)},
+            each full 5 kg reduces mileage by {vehicle.loss}%. Use your observed mileage and check
+            the actual payload rating. Presets are estimates.
+          </p>
+        </>
+      )}
+      <div className="foot">
+        <button className="primary" disabled={!valid}>
+          <Check />
+          Find my batch
+        </button>
+      </div>
+    </form>
+  );
+}
+export function PartnerPanel({
+  profile,
+  offer,
+  choose,
+  accept,
+  reject,
+  retry,
+  available,
+  canRetry,
+  disabled,
+}: {
+  profile?: Rider;
+  offer?: Offer;
+  choose: () => void;
+  accept: () => void;
+  reject: () => void;
+  retry: () => void;
+  available: number;
+  canRetry: boolean;
+  disabled: boolean;
+}) {
+  return (
+    <section className="panel handoff" aria-label="Batch matching">
+      <header>
+        <Package />
+        <h2>{offer ? 'Suggested batch' : profile ? 'No matching batch' : 'Find a batch'}</h2>
+        {offer && <span className="status">Available</span>}
+      </header>
+      {profile && offer ? (
+        <>
+          <div className="loadLine">
+            <span>
+              {offer.ids.length} {offer.ids.length === 1 ? 'package' : 'packages'}
+            </span>
+            <b>
+              {kg(offer.weight)} / {kg(profile.vehicle.availableKg!)}
+            </b>
+          </div>
+          <progress
+            max={profile.vehicle.availableKg}
+            value={offer.weight}
+            aria-label="Capacity used"
+          />
+          <p className="nearby">
+            <MapPin />
+            {offer.span
+              ? 'Stops within ' + Math.ceil(offer.span) + ' m of a central drop'
+              : 'One delivery location'}
+          </p>
+          <p>Packages stay available until you accept.</p>
+          <div className="offerActions">
+            <button className="outline" disabled={disabled} onClick={reject}>
+              Reject
+            </button>
+            <button className="primary" disabled={disabled} onClick={accept}>
+              <Check />
+              Accept batch
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>
+            {!available
+              ? 'All packages are reserved or delivered. New suggestions will appear when packages become available.'
+              : !profile
+                ? 'Choose your vehicle and available capacity. RouteX groups nearby deliveries for you.'
+                : canRetry
+                  ? 'You’ve reviewed all matching batches. You can revisit them or choose another vehicle.'
+                  : 'None of the available packages fit your capacity. Try a larger vehicle or wait for new packages.'}
+          </p>
+          {canRetry && profile && (
+            <button className="primary" onClick={retry}>
+              Review rejected batches
+            </button>
+          )}
+          <button className={canRetry ? 'compareLink' : 'primary'} onClick={choose}>
+            <Truck />
+            {profile ? 'Change vehicle' : 'Select vehicle'}
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+export function DeliveryPanel({
+  job,
+  frame,
+  confirm,
+  another,
+}: {
+  job: Assignment;
+  frame: Frame;
+  confirm: () => void;
+  another: () => void;
+}) {
+  const id = job.order![job.confirmed.length] ?? 0;
+  const next = job.trip.stops[id];
+  const load = remainingLoad(job);
+  const done = complete(job);
+  return (
+    <section className="panel handoff" aria-label="Delivery progress">
+      <header>
+        <ClipboardCheck />
+        <h2>{done ? 'Batch complete' : 'Delivery run'}</h2>
+        <span className="status">
+          {job.confirmed.length} / {job.order!.length}
+        </span>
+      </header>
+      <progress
+        max={job.order!.length}
+        value={job.confirmed.length}
+        aria-label="Confirmed deliveries"
+      />
+      {done ? (
+        <p>
+          All packages delivered by {job.partner}.{' '}
+          {job.returned ? 'Return to depot confirmed.' : ''}
+        </p>
+      ) : (
+        <div className="next">
+          <div>
+            <small>{id ? 'Next delivery' : 'Return to depot'}</small>
+            <strong>{next.name}</strong>
+          </div>
+          {!!id && <b>{kg(next.weight_kg!)}</b>}
+        </div>
+      )}
+      <div className="loadLine">
+        <span>{kg(load)} on board</span>
+        <b>{mileage(job.trip, load).toFixed(2)} km/L</b>
+      </div>
+      <p>
+        Estimated fuel so far · {frame.liters.toFixed(2)} L · {money(frame.cost)}
+      </p>
+      {done ? (
+        <button className="outline" onClick={another}>
+          Find another batch <ArrowRight />
+        </button>
+      ) : (
+        <button className="primary" onClick={confirm}>
+          <Check />
+          {id ? 'Confirm delivery' : 'Confirm return'}
+        </button>
+      )}
+    </section>
+  );
+}

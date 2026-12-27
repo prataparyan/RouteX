@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1450" width="1320" height="1450" role="img" aria-labelledby="title desc"><title id="title">RouteX delivery workflow</title><desc id="desc">The warehouse uploads a CSV and riders can accept or reject nearby batches. The delivery partner verifies capacity, optimizes the route, can simulate it, and confirms each package. The warehouse sees progress and completion.</desc><rect x="0" y="0" width="1320" height="1450" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.6" />
+<g transform="translate(41 25)"><svg xmlns="http://www.w3.org/2000/svg" width="51" height="51" viewBox="0 0 40 40">
+  <defs><linearGradient id="b" x2=".85" y2="1"><stop stop-color="#528eff"/><stop offset="1" stop-color="#1748e2"/></linearGradient></defs>
+  <rect width="40" height="40" rx="12" fill="url(#b)"/>
+  <path d="M10 29 29 10m-10 0h10v10" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m10 10 5.5 5.5M24 24l5 5" stroke="#abdeff" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="10" cy="29" r="3.6" fill="#fff"/>
+</svg>
+</g>
+<text x="106" y="64" font-size="36" font-weight="700" fill="#2458D9" text-anchor="start" font-family="Arial, Arial, sans-serif">RouteX</text>
+<rect x="249" y="31" width="2" height="38" rx="0" fill="#CCD6E7" stroke="none" stroke-width="1.6" />
+<text x="277" y="64" font-size="36" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Delivery workflow</text>
+<path d="M895 53 L933 53" fill="none" stroke="#102443" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(940 53) rotate(0)" d="M0 0 L-13 -7 L-13 7 Z" fill="#102443"/>
+<text x="952" y="60" font-size="18" font-weight="700" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Main flow</text>
+<path d="M1070 53 L1109 53" fill="none" stroke="#047966" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 8"/>
+<path transform="translate(1116 53) rotate(0)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<text x="1128" y="60" font-size="18" font-weight="700" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Optional preview</text>
+<rect x="36" y="105" width="565" height="1280" rx="24" fill="#F0F5FF" stroke="none" stroke-width="1.6" />
+<rect x="36" y="105" width="565" height="83" rx="24" fill="#2458D9" stroke="none" stroke-width="1.6" />
+<rect x="36" y="147" width="565" height="41" rx="0" fill="#2458D9" stroke="none" stroke-width="1.6" />
+<g transform="translate(65 127)"><svg xmlns="http://www.w3.org/2000/svg" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-warehouse" aria-hidden="true"><path d="M18 21V10a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1v11"></path><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 1.132-1.803l7.95-3.974a2 2 0 0 1 1.837 0l7.948 3.974A2 2 0 0 1 22 8z"></path><path d="M6 13h12"></path><path d="M6 17h12"></path></svg></g>
+<text x="122" y="157" font-size="30" font-weight="700" fill="#FFFFFF" text-anchor="start" font-family="Arial, Arial, sans-serif">Warehouse Manager</text>
+<rect x="695" y="105" width="589" height="1280" rx="24" fill="#ECF9F5" stroke="none" stroke-width="1.6" />
+<rect x="695" y="105" width="589" height="83" rx="24" fill="#047966" stroke="none" stroke-width="1.6" />
+<rect x="695" y="147" width="589" height="41" rx="0" fill="#047966" stroke="none" stroke-width="1.6" />
+<g transform="translate(724 127)"><svg xmlns="http://www.w3.org/2000/svg" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-truck" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"></path><path d="M15 18H9"></path><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"></path><circle cx="17" cy="18" r="2"></circle><circle cx="7" cy="18" r="2"></circle></svg></g>
+<text x="781" y="157" font-size="30" font-weight="700" fill="#FFFFFF" text-anchor="start" font-family="Arial, Arial, sans-serif">Delivery Partner</text>
+<rect x="70" y="220" width="497" height="120" rx="17" fill="#FFFFFF" stroke="#C6D6F2" stroke-width="1.7" />
+<rect x="90" y="258" width="44" height="44" rx="22" fill="#E8EFFF" stroke="none" stroke-width="1.6" />
+<text x="112" y="287" font-size="21" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">1</text>
+<text x="151" y="257" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Import package CSV</text>
+<text x="151" y="288" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">name, lat, lng, weight_kg</text>
+<text x="151" y="314" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">First row = depot with 0 kg.</text>
+<rect x="70" y="389" width="497" height="130" rx="17" fill="#FFFFFF" stroke="#C6D6F2" stroke-width="1.7" />
+<rect x="90" y="432" width="44" height="44" rx="22" fill="#E8EFFF" stroke="none" stroke-width="1.6" />
+<text x="112" y="461" font-size="21" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">2</text>
+<text x="151" y="431" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">RouteX validates the CSV</text>
+<text x="151" y="462" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Check stops and package weights.</text>
+<text x="151" y="488" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Invalid rows go back for correction.</text>
+<rect x="70" y="568" width="497" height="134" rx="17" fill="#FFFFFF" stroke="#C6D6F2" stroke-width="1.7" />
+<rect x="90" y="613" width="44" height="44" rx="22" fill="#E8EFFF" stroke="none" stroke-width="1.6" />
+<text x="112" y="642" font-size="21" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">3</text>
+<text x="151" y="612" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Shared pool opens</text>
+<text x="151" y="643" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">All valid packages become available.</text>
+<text x="151" y="669" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Riders request their own batches.</text>
+<path d="M319 341 L319 379" fill="none" stroke="#2458D9" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(319 386) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#2458D9"/>
+<path d="M319 520 L319 558" fill="none" stroke="#2458D9" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(319 565) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#2458D9"/>
+<path d="M568 635 L648 635 L648 280 L720 280" fill="none" stroke="#2458D9" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(727 280) rotate(0)" d="M0 0 L-13 -7 L-13 7 Z" fill="#2458D9"/>
+<rect x="623" y="420" width="50" height="50" rx="14" fill="#2458D9" stroke="none" stroke-width="1.6" />
+<g transform="translate(634 431)"><svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-package" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"></path><path d="M12 22V12"></path><polyline points="3.29 7 12 12 20.71 7"></polyline><path d="m7.5 4.27 9 5.15"></path></svg></g>
+<rect x="729" y="220" width="475" height="120" rx="17" fill="#FFFFFF" stroke="#B7DDD3" stroke-width="1.7" />
+<rect x="749" y="258" width="44" height="44" rx="22" fill="#D9F5ED" stroke="none" stroke-width="1.6" />
+<text x="771" y="287" font-size="21" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">4</text>
+<text x="810" y="257" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Find a nearby batch</text>
+<text x="810" y="288" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Set vehicle and available capacity.</text>
+<text x="810" y="314" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Review the suggested stops and load.</text>
+<path d="M967 341 L967 373" fill="none" stroke="#047966" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(967 380) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<rect x="759" y="383" width="415" height="102" rx="24" fill="#FFF5E5" stroke="#E8B571" stroke-width="2" />
+<g transform="translate(781 415)"><svg xmlns="http://www.w3.org/2000/svg" width="37" height="37" viewBox="0 0 24 24" fill="none" stroke="#AD4D10" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-scale" aria-hidden="true"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"></path><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"></path><path d="M7 21h10"></path><path d="M12 3v18"></path><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"></path></svg></g>
+<text x="837" y="428" font-size="24" font-weight="700" fill="#783907" text-anchor="start" font-family="Arial, Arial, sans-serif">Accept this batch?</text>
+<text x="837" y="458" font-size="19" font-weight="400" fill="#814519" text-anchor="start" font-family="Arial, Arial, sans-serif">Reject to see other options.</text>
+<path d="M1175 434 L1244 434 L1244 280 L1213 280" fill="none" stroke="#AD4D10" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(1206 280) rotate(180)" d="M0 0 L-13 -7 L-13 7 Z" fill="#AD4D10"/>
+<rect x="1218" y="342" width="52" height="32" rx="16" fill="#FDE6C8" stroke="none" stroke-width="1.6" />
+<text x="1244" y="364" font-size="17" font-weight="700" fill="#AD4D10" text-anchor="middle" font-family="Arial, Arial, sans-serif">No</text>
+<path d="M967 487 L967 557" fill="none" stroke="#047966" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(967 564) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<rect x="937" y="508" width="60" height="32" rx="16" fill="#CFF0E7" stroke="none" stroke-width="1.6" />
+<text x="967" y="530" font-size="17" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">Yes</text>
+<rect x="729" y="567" width="475" height="135" rx="17" fill="#FFFFFF" stroke="#B7DDD3" stroke-width="1.7" />
+<rect x="749" y="612.5" width="44" height="44" rx="22" fill="#D9F5ED" stroke="none" stroke-width="1.6" />
+<text x="771" y="641.5" font-size="21" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">5</text>
+<text x="810" y="611.5" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Reserve packages</text>
+<text x="810" y="642.5" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Only one rider can claim each parcel.</text>
+<text x="810" y="668.5" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Release it before departure if needed.</text>
+<path d="M1205 635 L1244 635 L1244 969 L1213 969" fill="none" stroke="#047966" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(1206 969) rotate(180)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<path d="M967 703 L967 745" fill="none" stroke="#047966" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 8"/>
+<path transform="translate(967 752) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<rect x="729" y="755" width="475" height="116" rx="17" fill="#FFFFFF" stroke="#66AF9E" stroke-width="2" stroke-dasharray="8 6"/>
+<g transform="translate(751 795)"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#047966" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-play" aria-hidden="true"><path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z"></path><circle cx="12" cy="12" r="10"></circle></svg></g>
+<text x="810" y="791" font-size="23" font-weight="700" fill="#047966" text-anchor="start" font-family="Arial, Arial, sans-serif">Preview routes</text>
+<text x="810" y="822" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Compare routes or inject events.</text>
+<text x="810" y="849" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Delivery records stay unchanged.</text>
+<path d="M967 872 L967 905" fill="none" stroke="#047966" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 8"/>
+<path transform="translate(967 912) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<rect x="729" y="915" width="475" height="108" rx="17" fill="#FFFFFF" stroke="#B7DDD3" stroke-width="1.7" />
+<rect x="749" y="947" width="44" height="44" rx="22" fill="#D9F5ED" stroke="none" stroke-width="1.6" />
+<text x="771" y="976" font-size="21" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">6</text>
+<text x="810" y="962" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Start deliveries</text>
+<text x="810" y="993" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Lock the vehicle and optimized order.</text>
+<path d="M967 1024 L967 1058" fill="none" stroke="#047966" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(967 1065) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<rect x="729" y="1068" width="475" height="134" rx="17" fill="#FFFFFF" stroke="#B7DDD3" stroke-width="1.7" />
+<rect x="749" y="1113" width="44" height="44" rx="22" fill="#D9F5ED" stroke="none" stroke-width="1.6" />
+<text x="771" y="1142" font-size="21" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">7</text>
+<text x="810" y="1112" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Confirm each delivery</text>
+<text x="810" y="1143" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Mark the package as delivered.</text>
+<text x="810" y="1169" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Update load and estimated mileage.</text>
+<path d="M967 1203 L967 1234" fill="none" stroke="#047966" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(967 1241) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<rect x="729" y="1244" width="475" height="108" rx="17" fill="#FFFFFF" stroke="#B7DDD3" stroke-width="1.7" />
+<rect x="749" y="1276" width="44" height="44" rx="22" fill="#D9F5ED" stroke="none" stroke-width="1.6" />
+<text x="771" y="1305" font-size="21" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">8</text>
+<text x="810" y="1291" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Finish the trip</text>
+<text x="810" y="1322" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">For round trips, confirm depot return.</text>
+<rect x="70" y="755" width="497" height="268" rx="17" fill="#FFFFFF" stroke="#C6D6F2" stroke-width="1.7" />
+<text x="96" y="794" font-size="23" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Motorcycle example</text>
+<rect x="397" y="772" width="144" height="32" rx="16" fill="#E8EFFF" stroke="none" stroke-width="1.6" />
+<text x="469" y="794" font-size="17" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">50 kg limit</text>
+<text x="96" y="832" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">5 nearby packages from a 100 kg pool</text>
+<text x="133" y="887" font-size="22" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">50 kg</text>
+<path d="M144 913 L236 913" fill="none" stroke="#AABEDC" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(243 913) rotate(0)" d="M0 0 L-13 -7 L-13 7 Z" fill="#AABEDC"/>
+<rect x="125" y="905" width="16" height="16" rx="8" fill="#2458D9" stroke="none" stroke-width="1.6" />
+<text x="133" y="956" font-size="18" font-weight="400" fill="#455A73" text-anchor="middle" font-family="Arial, Arial, sans-serif">Depot</text>
+<text x="255" y="887" font-size="22" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">30 kg</text>
+<path d="M266 913 L358 913" fill="none" stroke="#AABEDC" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(365 913) rotate(0)" d="M0 0 L-13 -7 L-13 7 Z" fill="#AABEDC"/>
+<rect x="247" y="905" width="16" height="16" rx="8" fill="#2458D9" stroke="none" stroke-width="1.6" />
+<text x="255" y="956" font-size="18" font-weight="400" fill="#455A73" text-anchor="middle" font-family="Arial, Arial, sans-serif">Drop 1</text>
+<text x="377" y="887" font-size="22" font-weight="700" fill="#2458D9" text-anchor="middle" font-family="Arial, Arial, sans-serif">20 kg</text>
+<path d="M388 913 L480 913" fill="none" stroke="#AABEDC" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(487 913) rotate(0)" d="M0 0 L-13 -7 L-13 7 Z" fill="#AABEDC"/>
+<rect x="369" y="905" width="16" height="16" rx="8" fill="#2458D9" stroke="none" stroke-width="1.6" />
+<text x="377" y="956" font-size="18" font-weight="400" fill="#455A73" text-anchor="middle" font-family="Arial, Arial, sans-serif">Drop 2</text>
+<text x="499" y="887" font-size="22" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">10 kg</text>
+<rect x="491" y="905" width="16" height="16" rx="8" fill="#047966" stroke="none" stroke-width="1.6" />
+<text x="499" y="956" font-size="18" font-weight="400" fill="#455A73" text-anchor="middle" font-family="Arial, Arial, sans-serif">Drop 3</text>
+<text x="318" y="996" font-size="19" font-weight="700" fill="#047966" text-anchor="middle" font-family="Arial, Arial, sans-serif">50 kg still available for other riders</text>
+<rect x="70" y="1068" width="497" height="134" rx="17" fill="#FFFFFF" stroke="#C6D6F2" stroke-width="1.7" />
+<g transform="translate(94 1117)"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#2458D9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chart-no-axes-combined" aria-hidden="true"><path d="M12 16v5"></path><path d="M16 14v7"></path><path d="M20 10v11"></path><path d="m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"></path><path d="M4 18v3"></path><path d="M8 14v7"></path></svg></g>
+<text x="151" y="1112" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Track progress</text>
+<text x="151" y="1143" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Review confirmed deliveries and</text>
+<text x="151" y="1169" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">the load still on the vehicle.</text>
+<rect x="70" y="1244" width="497" height="108" rx="17" fill="#FFFFFF" stroke="#C6D6F2" stroke-width="1.7" />
+<g transform="translate(94 1280)"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#2458D9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-check-big" aria-hidden="true"><path d="M21.801 10A10 10 0 1 1 17 3.335"></path><path d="m9 11 3 3L22 4"></path></svg></g>
+<text x="151" y="1291" font-size="24" font-weight="700" fill="#102443" text-anchor="start" font-family="Arial, Arial, sans-serif">Batch complete</text>
+<text x="151" y="1322" font-size="19" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">Other batches can continue.</text>
+<path d="M728 1135 L576 1135" fill="none" stroke="#047966" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(569 1135) rotate(180)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<path d="M728 1298 L576 1298" fill="none" stroke="#047966" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(569 1298) rotate(180)" d="M0 0 L-13 -7 L-13 7 Z" fill="#047966"/>
+<path d="M319 1203 L319 1234" fill="none" stroke="#2458D9" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+<path transform="translate(319 1241) rotate(90)" d="M0 0 L-13 -7 L-13 7 Z" fill="#2458D9"/>
+<g transform="translate(42 1404)"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#455A73" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg></g>
+<text x="76" y="1422" font-size="18" font-weight="400" fill="#455A73" text-anchor="start" font-family="Arial, Arial, sans-serif">RouteX checks a 1.5 km radius around each candidate stop. Rejected packages remain available to other riders.</text></svg>

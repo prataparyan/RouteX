@@ -18,6 +18,7 @@ export interface Stop {
   name: string;
   lat: number;
   lng: number;
+  weight_kg?: number;
 }
 
 export interface RouteRequest {
@@ -61,7 +62,14 @@ export function meters([a, b]: Point, [c, d]: Point) {
   return 12742000 * Math.asin(Math.sqrt(h));
 }
 
+export const traffic = {
+  Clear: { speed: 1, efficiency: 1 },
+  Moderate: { speed: 0.7, efficiency: 0.85 },
+  Heavy: { speed: 0.4, efficiency: 0.65 },
+  Severe: { speed: 0.15, efficiency: 0.45 },
+};
 export interface Disruption {
+  level?: Exclude<keyof typeof traffic, 'Clear'>;
   road: number;
   kind: 'block' | 'traffic';
 }
@@ -70,9 +78,11 @@ export interface Dispatch {
   origin: number;
   priority: number;
   disruptions: Disruption[];
+  background?: keyof typeof traffic;
 }
 export interface EdgeCost {
   meters: number;
   // Effective distance at normal speed. Traffic increases this, not mileage.
   weight: number;
+  fuelFactor?: number;
 }

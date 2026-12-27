@@ -2,7 +2,9 @@ import Papa from 'papaparse';
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { isRecord, routeEndpoint, type RouteRequest, type RouteResult } from '../shared.ts';
 
+import type { Vehicle } from './manifest.ts';
 export interface Trip extends RouteRequest {
+  vehicle?: Vehicle;
   speed: number;
   efficiency: number;
   price: number;
@@ -14,6 +16,7 @@ export interface StopRow {
   name: string;
   lat: string;
   lng: string;
+  weight_kg?: string;
 }
 
 export function message(error: unknown) {
@@ -48,7 +51,7 @@ export function download(name: string, content: string, type = 'text/csv;charset
 export const csv = <T extends object>(name: string, rows: T[]) =>
   download(name, Papa.unparse(rows, { escapeFormulae: true }));
 
-function isTrip(value: unknown): value is Trip {
+export function isTrip(value: unknown): value is Trip {
   return (
     isRecord(value) &&
     typeof value.loop === 'boolean' &&
@@ -73,7 +76,22 @@ export function useStore(key: string, defaults: Trip) {
   const [data, set] = useState<Trip>(() => {
     try {
       const stored: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
-      return isTrip(stored) ? stored : defaults;
+      if (!isTrip(stored)) return defaults;
+      const sample =
+        stored.stops.length === defaults.stops.length &&
+        stored.stops.every(
+          (s, i) =>
+            s.weight_kg === undefined &&
+            s.name === defaults.stops[i].name &&
+            s.lat === defaults.stops[i].lat &&
+            s.lng === defaults.stops[i].lng,
+        );
+      return {
+        ...stored,
+        stops: sample
+          ? defaults.stops
+          : stored.stops.map((s, i) => (i ? s : { ...s, weight_kg: 0 })),
+      };
     } catch {
       return defaults;
     }

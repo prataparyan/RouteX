@@ -20,11 +20,13 @@ import {
   type Scenario,
   type Change,
 } from './dispatch.ts';
+import { traffic, kg } from './manifest.ts';
 import { eta } from './format.ts';
 import type { Point } from '../shared.ts';
 
 export type Selection =
-  { kind: 'block' | 'traffic'; road?: number } | { kind: 'new'; point?: Point; name?: string };
+  | { kind: 'block' | 'traffic'; road?: number }
+  | { kind: 'new'; point?: Point; name?: string; weight?: string };
 export interface EventInput {
   snapshot: Snapshot;
   selected?: Selection;
@@ -39,8 +41,8 @@ const choices = [
   ['new', 'Add urgent delivery', 'Choose a new address on the map.', MapPinPlus],
   ['cancel', 'Cancel delivery', 'Remove a pending stop from this trip.', PackageX],
   ['block', 'Block a road', 'Close a road section in both directions.', Ban],
-  ['traffic', 'Introduce traffic', 'Slow a road to 25% of normal speed.', TrafficCone],
-  ['repair', 'Vehicle breakdown', 'Stop the van for a timed repair.', Wrench],
+  ['traffic', 'Introduce traffic', 'Change congestion on a road ahead.', TrafficCone],
+  ['repair', 'Vehicle breakdown', 'Stop the vehicle for a timed repair.', Wrench],
 ] as const;
 
 export function EventForm({
@@ -59,9 +61,12 @@ export function EventForm({
   const choice = choices.find((c) => c[0] === kind);
   const point = selected?.kind === 'new' ? selected.point : undefined;
   const [name, setName] = useState(selected?.kind === 'new' ? (selected.name ?? '') : '');
+  const [weight, setWeight] = useState(selected?.kind === 'new' ? (selected.weight ?? '') : '');
   const [which, select] = useState(0);
   const customer = queue[which];
   const { frame, timeline } = snapshot;
+  const base = traffic[timeline.trip.vehicle?.traffic ?? 'Clear'];
+  const levels = Object.entries(traffic).filter(([, v]) => v.speed < base.speed);
   if (!choice)
     return (
       <>
@@ -74,12 +79,14 @@ export function EventForm({
             const disabled =
               (key === 'priority' || key === 'cancel') && !queue.length
                 ? 'No pending deliveries'
-                : key === 'new' && timeline.drops >= 50
-                  ? 'Delivery limit reached'
-                  : (key === 'block' && !roads.length) ||
-                      (key === 'traffic' && !roads.some((r) => !r.slowed))
-                    ? 'No eligible roads ahead'
-                    : '';
+                : key === 'traffic' && !levels.length
+                  ? 'Already at severe congestion'
+                  : key === 'new' && timeline.drops >= 50
+                    ? 'Delivery limit reached'
+                    : (key === 'block' && !roads.length) ||
+                        (key === 'traffic' && !roads.some((r) => !r.slowed))
+                      ? 'No eligible roads ahead'
+                      : '';
             return (
               <button
                 key={key}
@@ -109,9 +116,18 @@ export function EventForm({
     e.preventDefault();
     const data = new FormData(e.currentTarget);
     if (kind === 'new' && point)
-      apply({ kind, stop: { name: name.trim(), lat: point[0], lng: point[1] } });
+      apply({
+        kind,
+        stop: { name: name.trim(), lat: point[0], lng: point[1], weight_kg: Number(weight) },
+      });
     if (kind === 'cancel' || kind === 'priority') apply({ kind, stop: customer.stop });
-    if (kind === 'block' || kind === 'traffic') apply({ kind, road: Number(data.get('road')) });
+    if (kind === 'block') apply({ kind, road: Number(data.get('road')) });
+    if (kind === 'traffic')
+      apply({
+        kind,
+        road: Number(data.get('road')),
+        level: data.get('level') as 'Moderate' | 'Heavy' | 'Severe',
+      });
     if (kind === 'repair') apply({ kind, minutes: Number(data.get('minutes')) });
   }
   const Icon = choice[3];
@@ -143,7 +159,7 @@ export function EventForm({
           <p>
             {kind === 'priority'
               ? 'The driver will visit this customer next, ahead of other requests. Any handover in progress will finish first.'
-              : 'The driver will skip this delivery and replan the remaining stops.'}
+              : 'The driver will skip this stop. Its package stays on board until the vehicle returns to the depot.'}
           </p>
         </>
       )}
@@ -160,7 +176,23 @@ export function EventForm({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <button className="outline" type="button" onClick={() => pick({ kind, name })}>
+          <label>
+            Package weight (kg)
+            <input
+              required
+              type="number"
+              min="0.001"
+              step="0.001"
+              name="weight_kg"
+              value={weight}
+              onChange={(e) => {
+                setWeight(e.target.value);
+                resetError();
+              }}
+            />
+          </label>
+          <p>Pickup at the current position · {kg(frame.load)} already on board.</p>
+          <button className="outline" type="button" onClick={() => pick({ kind, name, weight })}>
             <MousePointer2 />
             {point ? 'Change location' : 'Choose on map'}
           </button>
@@ -187,6 +219,21 @@ export function EventForm({
               ))}
             </select>
           </label>
+          {kind === 'traffic' && (
+            <label>
+              Congestion
+              <select
+                name="level"
+                defaultValue={levels.some(([k]) => k === 'Heavy') ? 'Heavy' : levels[0]?.[0]}
+              >
+                {levels.map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {k} · {v.speed * 100}% speed · {v.efficiency * 100}% mileage
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button className="outline" type="button" onClick={() => pick({ kind })}>
             <MousePointer2 />
             Choose on map
@@ -194,8 +241,8 @@ export function EventForm({
           <p>
             {kind === 'block'
               ? 'Both directions will close on this section.'
-              : 'Traffic will reduce vehicle speed by 75% on this section.'}{' '}
-            The van finishes its current segment before it can turn.
+              : 'Traffic reduces speed and mileage only on this section.'}{' '}
+            The vehicle finishes its current segment before it can turn.
           </p>
         </>
       )}

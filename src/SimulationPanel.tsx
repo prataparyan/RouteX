@@ -12,26 +12,26 @@ import {
   ArrowRight,
   PackageCheck,
 } from 'lucide-react';
-import { rates, totals } from './simulation.ts';
+import { kg, mileage } from './manifest.ts';
+import { rates } from './simulation.ts';
 import type { Playback } from './usePlayback.ts';
-import type { RouteMode, RouteResult } from '../shared.ts';
+import type { RouteMode } from '../shared.ts';
 
 import { eta, km, money, duration } from './format.ts';
 import { changeSummary } from './EventForm.tsx';
 const names = { optimized: 'Optimized', original: 'Original' };
 interface PanelProps {
   playback: Playback;
-  result: RouteResult;
+
   startMinutes: number;
   compact: boolean;
   collapse: () => void;
   inject: () => void;
   history: () => void;
 }
-function Comparison({ result, playback }: Pick<PanelProps, 'result' | 'playback'>) {
-  const { trip, drops } = playback.timeline!;
-  const a = totals(result.original.meters, drops, trip);
-  const b = totals(result.optimized.meters, drops, trip);
+function Comparison({ playback }: Pick<PanelProps, 'playback'>) {
+  const { original: a, optimized: b } = playback.plans!;
+  const { drops } = a;
   const savings = a.distance ? (100 * (a.distance - b.distance)) / a.distance : 0;
   const rows = [
     ['Distance', km(a.distance), km(b.distance)],
@@ -61,7 +61,10 @@ function Comparison({ result, playback }: Pick<PanelProps, 'result' | 'playback'
         </tbody>
       </table>
       <div className="savings">
-        <TrendingDown /> {savings.toFixed(1)}% shorter <span>{money(a.cost - b.cost)} saved</span>
+        <TrendingDown /> {savings.toFixed(1)}% shorter{' '}
+        <span>
+          {money(Math.abs(a.cost - b.cost))} {a.cost >= b.cost ? 'saved' : 'extra'}
+        </span>
       </div>
       <button className="primary replay" onClick={() => playback.start('original', true)}>
         <RotateCcw /> Replay both
@@ -71,7 +74,6 @@ function Comparison({ result, playback }: Pick<PanelProps, 'result' | 'playback'
 }
 export default function SimulationPanel({
   playback,
-  result,
   startMinutes,
   compact,
   collapse,
@@ -164,7 +166,7 @@ export default function SimulationPanel({
       {compact ? (
         !ready && !done && controls
       ) : compare ? (
-        <Comparison result={result} playback={playback} />
+        <Comparison playback={playback} />
       ) : (
         <>
           {auto && (
@@ -241,6 +243,12 @@ export default function SimulationPanel({
               </div>
             </dl>
           )}
+          <div className="loadLine">
+            <span>
+              {kg(frame?.load ?? timeline.cargo.initial)} {frame ? 'on board' : 'to load'}
+            </span>
+            <b>{(frame?.efficiency ?? mileage(trip, timeline.cargo.initial)).toFixed(2)} km/L</b>
+          </div>
           <div className="progressLabel">
             <span>
               {frame?.delivered ?? 0} of {drops} delivered

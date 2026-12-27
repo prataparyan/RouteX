@@ -9,6 +9,7 @@ import type {
 } from '../shared.ts';
 import { makeTimeline, type Timeline, type Frame } from './simulation.ts';
 
+import { capacityError, validWeight, roundKg } from './manifest.ts';
 export type Incident =
   | { kind: 'priority' | 'cancel'; stop: Stop }
   | { kind: 'new'; stop: Stop }
@@ -89,7 +90,7 @@ export async function dispatch(
   solve: (body: RouteRequest) => Promise<RouteResult>,
 ): Promise<Scenario> {
   const { timeline: t, frame: f, route, scenario: prev, geo } = s;
-  if (!f.leg || !f.position || f.repair) throw Error('Wait for the van to be available.');
+  if (!f.leg || !f.position || f.repair) throw Error('Wait for the vehicle to be available.');
   const { trip } = t;
   const locked = f.delivered + Number(f.serving);
   const anchor = anchorIndex(t, f);
@@ -97,6 +98,7 @@ export async function dispatch(
   let priority = (prev?.priority ?? []).filter((stop) => queue.includes(stop));
   let disruptions = prev?.disruptions ?? [];
   let holds = t.holds;
+  let cargo = t.cargo;
   let title: string, customer: Stop | undefined;
   switch (event.kind) {
     case 'priority':
@@ -105,6 +107,16 @@ export async function dispatch(
         throw Error('Only pending stops can be prioritized.');
       if (event.kind === 'new') {
         if (t.drops >= 50) throw Error('Maximum of 50 deliveries per trip.');
+        if (trip.vehicle) {
+          const kg = event.stop.weight_kg;
+          if (!validWeight(kg)) throw Error('Enter a positive package weight in kg.');
+          const error = capacityError(roundKg(f.load + kg), trip.vehicle);
+          if (error) throw Error(error);
+          cargo = {
+            ...cargo,
+            pickups: [...cargo.pickups, { kg, distance: f.distance, raw: f.raw }],
+          };
+        }
         queue.push(event.stop);
       }
       customer = event.stop;
@@ -127,7 +139,10 @@ export async function dispatch(
       )
         throw Error('Choose a road that is still ahead.');
       disruptions = [...disruptions.filter((r) => r.road !== event.road), event];
-      title = (event.kind === 'block' ? 'Closed' : 'Traffic') + ' · ' + roadName(geo, event.road);
+      title =
+        (event.kind === 'block' ? 'Closed' : (event.level ?? 'Heavy') + ' traffic') +
+        ' · ' +
+        roadName(geo, event.road);
       break;
     case 'repair':
       if (!Number.isInteger(event.minutes) || event.minutes < 1 || event.minutes > 180)
@@ -140,7 +155,12 @@ export async function dispatch(
   const response = await solve({
     stops: [trip.stops[0], ...pendingStops],
     loop: trip.loop,
-    dispatch: { origin: t.ids[anchor], priority: priority.length, disruptions },
+    dispatch: {
+      origin: t.ids[anchor],
+      priority: priority.length,
+      disruptions,
+      background: trip.vehicle?.traffic,
+    },
   });
   if (!response.rerouted) throw Error('Restart the RouteX server to enable live routing.');
   const head = route.order.slice(0, locked + 1);
@@ -180,7 +200,7 @@ export async function dispatch(
     original: join(response.original),
     optimized: join(response.optimized),
   };
-  const timeline = makeTimeline(result.optimized, geo.points, { ...trip, stops }, holds);
+  const timeline = makeTimeline(result.optimized, geo.points, { ...trip, stops }, holds, cargo);
   const arrival = (plan: Timeline) =>
     plan.legs.find((l) => plan.trip.stops[l.stop] === customer)?.arrival;
   const change: Change = {

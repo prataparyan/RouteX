@@ -106,6 +106,7 @@ interface StreetMapProps {
   disruptions?: Disruption[];
   priority?: Stop[];
   eligible?: number[];
+  statuses?: string[];
 }
 
 export default function StreetMap({
@@ -125,6 +126,7 @@ export default function StreetMap({
   disruptions,
   eligible,
   priority,
+  statuses,
 }: StreetMapProps) {
   const div = useRef<HTMLDivElement>(null),
     instance = useRef<L.Map | null>(null),
@@ -187,7 +189,7 @@ export default function StreetMap({
     const route = result[mode],
       snapped = result.snapped;
     const group = L.layerGroup().addTo(map);
-    const { path } = timeline;
+    const path = statuses ? [] : timeline.path;
     const opts: L.PolylineOptions = {
       interactive: false,
       lineCap: 'round',
@@ -219,7 +221,7 @@ export default function StreetMap({
     pins.current = [];
     for (const [position, i] of route.order.entries()) {
       if (position && i === 0) continue;
-      const title = stops[i].name;
+      const title = stops[i].name + (i && statuses ? ' · ' + statuses[i] : '');
       const tip = document.createElement('span');
       tip.textContent = title;
       const marker = L.marker(geo.points[snapped[i].node], {
@@ -258,7 +260,7 @@ export default function StreetMap({
       pins.current = [];
       fit.current = () => {};
     };
-  }, [geo, result, stops, mode, dark, timeline, active, finished, compact]);
+  }, [geo, result, stops, mode, dark, timeline, active, finished, compact, statuses]);
   useEffect(() => {
     const map = instance.current;
     if (!map) return;
@@ -312,11 +314,25 @@ export default function StreetMap({
       marker.setIcon(pin(position, hot === i));
       marker.setZIndexOffset(hot === i ? 1000 : 0);
       const pinEl = marker.getElement()?.firstElementChild;
+      if (i && statuses) pinEl?.setAttribute('data-state', statuses[i]);
       pinEl?.classList.toggle('done', !!i && position <= delivered);
       pinEl?.classList.toggle('rush', position > delivered && !!priority?.includes(stops[i]));
       pinEl?.classList.toggle('nextPin', !!i && active && position === delivered + 1);
     }
-  }, [hot, result, mode, delivered, active, finished, dark, compact, timeline, stops, priority]);
+  }, [
+    hot,
+    result,
+    mode,
+    delivered,
+    active,
+    finished,
+    dark,
+    compact,
+    timeline,
+    stops,
+    priority,
+    statuses,
+  ]);
   return (
     <>
       <div

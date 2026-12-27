@@ -22,7 +22,11 @@ export async function solve(input: string, args: string[] = []) {
     running--;
   }
 }
-export function api(path: string, compute: (body: unknown) => Promise<RouteResult>) {
+export function api(
+  path: string,
+  compute: (body: unknown) => Promise<RouteResult>,
+  register?: (app: Express) => void,
+) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
@@ -30,6 +34,7 @@ export function api(path: string, compute: (body: unknown) => Promise<RouteResul
   app.post<Record<string, never>, RouteResult, unknown>(path, async (req, res) => {
     res.json(await compute(req.body));
   });
+  register?.(app);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Unknown endpoint.' }));
   const handleError: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
     const status = isRecord(error) && typeof error.status === 'number' ? error.status : 500;
@@ -50,7 +55,11 @@ export async function start(app: Express, port: number, name: string) {
     const { createServer } = await import('vite');
     const vite = await createServer({
       root,
-      server: { middlewareMode: true, hmr: { port: port + 1 } },
+      server: {
+        middlewareMode: true,
+        hmr: { port: port + 1 },
+        fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/*.sqlite*'] },
+      },
     });
     app.use(vite.middlewares);
   } else app.use(express.static(join(root, 'dist')));

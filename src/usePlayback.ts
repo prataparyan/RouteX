@@ -9,14 +9,20 @@ export function usePlayback(
   geo: StreetData,
   trip: Trip,
   blocked: boolean,
+  initialMode: RouteMode = 'optimized',
 ) {
-  const [player, set] = useState(initialPlayer);
+  const [player, set] = useState({ ...initialPlayer, mode: initialMode });
   const [scenario, update] = useState<Scenario>();
   const { mode, phase, rate } = player;
-  const timeline = useMemo(
-    () => scenario?.timeline ?? (result && makeTimeline(result[mode], geo.points, trip)),
-    [mode, result, geo, trip, scenario],
+  const plans = useMemo(
+    () =>
+      result && {
+        original: makeTimeline(result.original, geo.points, trip),
+        optimized: makeTimeline(result.optimized, geo.points, trip),
+      },
+    [result, geo, trip],
   );
+  const timeline = scenario?.timeline ?? plans?.[mode];
   const running = phase === 'playing' && !blocked;
   useEffect(() => {
     if (!running || !timeline) return;
@@ -44,6 +50,7 @@ export function usePlayback(
   const frame = timeline && phase !== 'ready' ? sample(timeline, player.elapsed) : undefined;
   return {
     player,
+    plans,
     scenario,
     reroute: (next: Scenario) => {
       update(next);

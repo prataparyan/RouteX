@@ -1,10 +1,10 @@
-name,lat,lng
-Indiranagar hub,12.97065,77.6326
-12th Main,12.97016,77.6465
-CMH Road,12.9785,77.6353
-HAL 2nd Stage,12.9656,77.6407
-Defence Colony,12.9763,77.6447
-Domlur,12.9633,77.634
-80 Feet Road,12.9735,77.6484
-Double Road,12.97395,77.6352
-Indiranagar East,12.9807,77.643
+name,lat,lng,weight_kg
+Indiranagar hub,12.97065,77.6326,0
+12th Main,12.97016,77.6465,20
+CMH Road,12.9785,77.6353,5
+HAL 2nd Stage,12.9656,77.6407,15
+Defence Colony,12.9763,77.6447,10
+Domlur,12.9633,77.634,15
+80 Feet Road,12.9735,77.6484,20
+Double Road,12.97395,77.6352,5
+Indiranagar East,12.9807,77.643,10

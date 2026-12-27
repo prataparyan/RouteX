@@ -1,17 +1,18 @@
-import { meters, type Point, type Route, type RouteMode } from '../shared.ts';
+import { meters, type EdgeCost, type Point, type Route, type RouteMode } from '../shared.ts';
+import { drivingSpeed, mileage, totalLoad, roundKg } from './manifest.ts';
 import type { Trip } from './utils.ts';
 
 export const rates = [1, 10, 30, 60, 120] as const;
 export type Rate = (typeof rates)[number];
 
-export function totals(distance: number, drops: number, trip: Trip) {
-  const liters = distance / 1000 / trip.efficiency;
-  return {
-    distance,
-    seconds: (distance * 3.6) / trip.speed + drops * trip.service * 60,
-    liters,
-    cost: liters * trip.price,
-  };
+interface Cargo {
+  initial: number;
+  pickups: { distance: number; raw: number; kg: number }[];
+}
+interface FuelSegment {
+  start: number;
+  liters: number;
+  efficiency: number;
 }
 
 // Repairs advance the trip clock without advancing the driving/service clock.
@@ -20,7 +21,13 @@ export interface Hold {
   duration: number;
 }
 
-export function makeTimeline(route: Route, points: Point[], trip: Trip, holds: Hold[] = []) {
+export function makeTimeline(
+  route: Route,
+  points: Point[],
+  trip: Trip,
+  holds: Hold[] = [],
+  cargo: Cargo = { initial: totalLoad(trip.stops), pickups: [] },
+) {
   const ids: number[] = [];
   const path: Point[] = [];
   const offsets: number[] = [],
@@ -28,6 +35,21 @@ export function makeTimeline(route: Route, points: Point[], trip: Trip, holds: H
   let distance = 0,
     weight = 0,
     drops = 0;
+  const fuel: FuelSegment[] = [];
+  const speed = drivingSpeed(trip);
+  let liters = 0,
+    unloaded = 0,
+    pickup = 0,
+    onBoard = cargo.initial;
+  // Split an edge at each pickup so a new package never changes fuel already spent.
+  function drive(end: number, factor = 1) {
+    if (end <= distance) return;
+    const efficiency = mileage(trip, onBoard, factor);
+    fuel.push({ start: distance, liters, efficiency });
+    liters += (end - distance) / 1000 / efficiency;
+    distance = end;
+  }
+  const secondsAtStop = () => (weight * 3.6) / speed + drops * trip.service * 60;
   const clock = (raw: number) => holds.reduce((t, h) => t + (h.at < raw ? h.duration : 0), raw);
   const legs = route.legs.map((leg, i) => {
     const stop = route.order[i + 1];
@@ -40,7 +62,14 @@ export function makeTimeline(route: Route, points: Point[], trip: Trip, holds: H
       weights.push(0);
     }
     for (const [j, edge] of costs.entries()) {
-      distance += edge.meters;
+      const end = distance + edge.meters;
+      const factor = edge.fuelFactor;
+      while (pickup < cargo.pickups.length && cargo.pickups[pickup].distance <= end) {
+        const item = cargo.pickups[pickup++];
+        drive(item.distance, factor);
+        onBoard = roundKg(onBoard + item.kg);
+      }
+      drive(end, factor);
       weight += edge.weight;
       const id = leg.path[j + 1];
       ids.push(id);
@@ -48,11 +77,18 @@ export function makeTimeline(route: Route, points: Point[], trip: Trip, holds: H
       offsets.push(distance);
       weights.push(weight);
     }
-    const rawArrival = totals(weight, drops, trip).seconds;
-    if (stop !== 0) drops++;
-    const rawDeparture = totals(weight, drops, trip).seconds;
+    const rawArrival = secondsAtStop();
+    const unloadedBefore = unloaded;
+    if (stop !== 0) {
+      drops++;
+      const parcel = trip.stops[stop]?.weight_kg ?? 0;
+      unloaded = roundKg(unloaded + parcel);
+      onBoard = roundKg(onBoard - parcel);
+    }
+    const rawDeparture = secondsAtStop();
     return {
       stop,
+      unloadedBefore,
       distance,
       begin,
       end: path.length - 1,
@@ -63,7 +99,8 @@ export function makeTimeline(route: Route, points: Point[], trip: Trip, holds: H
       departure: clock(rawDeparture),
     };
   });
-  const seconds = clock(totals(weight, drops, trip).seconds);
+  const seconds = clock(secondsAtStop());
+  if (!trip.vehicle) liters = route.meters / 1000 / trip.efficiency;
   return {
     path,
     ids,
@@ -73,11 +110,17 @@ export function makeTimeline(route: Route, points: Point[], trip: Trip, holds: H
     drops,
     trip,
     holds,
-    ...totals(route.meters, drops, trip),
+    cargo,
+    unloaded,
+    speed,
+    fuel,
+    distance: route.meters,
+    liters,
+    cost: liters * trip.price,
     seconds,
   };
 }
-function baseCosts(leg: Route['legs'][number], points: Point[]) {
+function baseCosts(leg: Route['legs'][number], points: Point[]): EdgeCost[] {
   const lengths = leg.path.slice(1).map((id, j) => meters(points[leg.path[j]], points[id]));
   const length = lengths.reduce((a, b) => a + b, 0);
   let left = leg.meters;
@@ -136,16 +179,36 @@ export function sample(timeline: Timeline, time: number) {
     ? Infinity
     : serving
       ? timeline.weights[leg.end]
-      : (Math.max(0, raw - delivered * trip.service * 60) * trip.speed) / 3.6;
+      : (Math.max(0, raw - delivered * trip.service * 60) * timeline.speed) / 3.6;
   const position = timeline.path.length ? locate(timeline, weight) : null;
   const distance = !leg
     ? timeline.distance
     : serving
       ? leg.distance
       : Math.min(leg.distance, position?.distance ?? 0);
-  const liters = distance / 1000 / trip.efficiency;
+  const picked = timeline.cargo.pickups.reduce((sum, p) => sum + (p.raw <= raw ? p.kg : 0), 0);
+  const load =
+    !leg && trip.loop
+      ? 0
+      : roundKg(timeline.cargo.initial + picked - (leg?.unloadedBefore ?? timeline.unloaded));
+  let lo = 0,
+    hi = timeline.fuel.length;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (timeline.fuel[mid].start <= distance) lo = mid;
+    else hi = mid;
+  }
+  const segment = timeline.fuel[lo];
+  const liters = !leg
+    ? timeline.liters
+    : !trip.vehicle || !segment
+      ? distance / 1000 / trip.efficiency
+      : segment.liters + (distance - segment.start) / 1000 / segment.efficiency;
+  const efficiency = leg && !serving && segment ? segment.efficiency : mileage(trip, load);
   return {
     elapsed,
+    load,
+    efficiency,
     raw,
     repair,
     delivered,

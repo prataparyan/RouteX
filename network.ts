@@ -3,6 +3,7 @@ import { solve, requireInput as check } from './runtime.ts';
 import {
   isRecord,
   meters,
+  traffic,
   type RouteResult,
   type SolverResult,
   type Stop,
@@ -117,7 +118,13 @@ function dispatchGraph(value: unknown, count: number) {
     'Invalid priority queue.',
   );
   check(Array.isArray(disruptions) && disruptions.length <= roads.length, 'Invalid road events.');
-  const rules = new Map<string, 'block' | 'traffic'>();
+  const baseline = value.background ?? 'Clear';
+  check(
+    typeof baseline === 'string' && Object.hasOwn(traffic, baseline),
+    'Invalid background traffic.',
+  );
+  const base = traffic[baseline as keyof typeof traffic];
+  const rules = new Map<string, 'block' | { time: number; fuel: number }>();
   for (const item of disruptions) {
     check(
       isRecord(item) &&
@@ -127,10 +134,26 @@ function dispatchGraph(value: unknown, count: number) {
         (item.kind === 'block' || item.kind === 'traffic'),
       'Invalid road event.',
     );
+    const level = item.level ?? 'Heavy';
+    check(
+      typeof level === 'string' && level !== 'Clear' && Object.hasOwn(traffic, level),
+      'Invalid traffic level.',
+    );
+    const local = traffic[level as keyof typeof traffic];
+    // The more severe condition applies. Do not count background traffic twice.
+    const rule =
+      item.kind === 'block'
+        ? 'block'
+        : {
+            time: Math.max(1, base.speed / local.speed),
+            fuel: Math.min(1, local.efficiency / base.efficiency),
+          };
     const ids = roads[item.road][1];
     for (let j = 1; j < ids.length; j++) {
       for (const key of [ids[j - 1] + ' ' + ids[j], ids[j] + ' ' + ids[j - 1]]) {
-        if (rules.get(key) !== 'block') rules.set(key, item.kind);
+        const prior = rules.get(key);
+        if (prior !== 'block' && (!prior || rule === 'block' || rule.time > prior.time))
+          rules.set(key, rule);
       }
     }
   }
@@ -140,7 +163,7 @@ function dispatchGraph(value: unknown, count: number) {
       key = edge.slice(0, sep);
     const rule = rules.get(key);
     if (rule !== 'block')
-      adjusted.push(rule === 'traffic' ? key + ' ' + Number(edge.slice(sep + 1)) * 4 : edge);
+      adjusted.push(rule ? key + ' ' + Number(edge.slice(sep + 1)) * rule.time : edge);
   }
   return { origin, priority, rules, network: adjusted.join('\n'), size: adjusted.length };
 }
@@ -182,9 +205,12 @@ export async function plan(body: unknown): Promise<RouteResult> {
         leg.costs = leg.path.slice(1).map((b, i) => {
           const a = leg.path[i];
           const length = Number(meters(points[a], points[b]).toFixed(4));
+          const rule = live.rules.get(a + ' ' + b);
+          check(rule !== 'block', 'That road is closed. Choose another section.');
           return {
             meters: length,
-            weight: length * (live.rules.get(a + ' ' + b) === 'traffic' ? 4 : 1),
+            weight: length * (rule?.time ?? 1),
+            fuelFactor: rule?.fuel,
           };
         });
         leg.meters = leg.costs.reduce((sum, e) => sum + e.meters, 0);
