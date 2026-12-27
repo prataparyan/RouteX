@@ -78,14 +78,19 @@ import {
   missingWeights,
   kg,
   vehicleError,
+  history,
   complete,
   validWeight,
 } from './manifest.ts';
-import { sample } from './simulation.ts';
+
+import { HandOver, AttemptHistory, TripReport } from './Handover.tsx';
+import { stopStatus, type Outcome } from './attempts.ts';
+import { waitingSeconds } from './simulation.ts';
 import './delivery.css';
 
 type Modal =
-  | { kind: 'activity' | 'riders' | 'release' | 'vehicle' | 'start' | 'confirm' }
+  | { kind: 'attempts' | 'report' | 'activity' | 'riders' | 'release' | 'vehicle' | 'start' }
+  | { kind: 'confirm'; handover: string }
   | { kind: 'details'; index: number }
   | { kind: 'inject'; selected?: Selection }
   | { kind: 'history' }
@@ -97,6 +102,8 @@ type Modal =
 
 const headings: Record<Modal['kind'], string> = {
   activity: 'Batch activity',
+  attempts: 'Attempt history',
+  report: 'Trip report',
   riders: 'Switch rider',
   release: 'Release batch?',
   vehicle: 'Vehicle settings',
@@ -223,10 +230,12 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     data,
     !!modal || adding || busy || !!picking,
     partner ? 'optimized' : 'original',
+    active,
+    partner && !active ? job?.id : undefined,
   );
   useEffect(() => {
     if (partner) {
-      playback.reset('optimized');
+      if (!active) playback.restorePreview();
       place(false);
       highlight(null);
       pick(undefined);
@@ -247,39 +256,39 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     if (window.innerWidth <= 800) window.scrollTo(0, 0);
   }
   const { scenario } = playback;
-  const result = scenario?.result ?? base;
-  const stops = scenario?.timeline.trip.stops ?? data.stops;
+  const result = playback.result;
+  const stops = playback.timeline?.trip.stops ?? data.stops;
+  const returns = playback.timeline?.trip.loop ?? loop;
   const {
     player: { mode, auto },
   } = playback;
-  const { timeline } = playback;
-  const manual =
-    active && timeline
-      ? sample(
-          timeline,
-          active.returned
-            ? timeline.seconds
-            : (timeline.legs[active.confirmed.length - 1]?.departure ?? 0),
-        )
-      : undefined;
-  const frame =
-    manual && active
-      ? {
-          ...manual,
-          delivered: active.confirmed.length,
-          leg: timeline?.legs[active.confirmed.length],
-        }
-      : playback.frame;
-  const nextId = active?.order?.[active.confirmed.length] ?? 0;
+  const { timeline, frame, waiting } = playback;
+  const nextId = frame?.leg?.stop ?? 0;
+  const detailIndex = modal?.kind === 'details' ? modal.index : 0;
+  const assignedBatch =
+    !partner && detailIndex ? pool?.batches.find((b) => b.ids.includes(detailIndex)) : undefined;
+  const handover =
+    waiting && result && frame
+      ? [active?.id ?? 'preview', mode, frame.visited, nextId].join('/')
+      : '';
+  function askForConfirmation() {
+    if (handover) open({ kind: 'confirm', handover });
+  }
+  // Closing the dialog leaves the vehicle stopped. Only a new handover
+  // opens it automatically, so the rider can inspect the map in between.
   useEffect(() => {
-    if (
-      modal?.kind === 'confirm' ||
-      modal?.kind === 'details' ||
-      modal?.kind === 'start' ||
-      modal?.kind === 'release'
-    )
+    if (!handover) {
+      show((current) => (current?.kind === 'confirm' ? null : current));
+      return;
+    }
+    collapse(false);
+    notify('');
+    askForConfirmation();
+  }, [handover]);
+  useEffect(() => {
+    if (modal?.kind === 'details' || modal?.kind === 'start' || modal?.kind === 'release')
       show(null);
-  }, [job?.id, job?.confirmed.length, job?.returned, !!active, pool?.id, offer?.ids.join(',')]);
+  }, [job?.id, job?.attempts?.length, job?.returned, !!active, pool?.id, offer?.ids.join(',')]);
 
   const route = result?.[mode];
   function run(target: RouteMode, compare = false) {
@@ -289,7 +298,17 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     collapse(false);
     if (canDrive && !active) playback.start(target, compare);
   }
-  const delivered = frame?.delivered ?? 0;
+  const visited = frame?.visited ?? 0;
+  const done = playback.player.phase === 'finished';
+  const showReport = () => open({ kind: done ? 'report' : 'attempts' });
+  useEffect(() => {
+    if (done && timeline?.attempts.length) open({ kind: 'report' });
+  }, [done]);
+  const drift = waiting && frame?.leg ? Math.floor(frame.elapsed - frame.leg.departure) : 0;
+  const listState = useMemo(
+    () => stops.map((_, i) => stopStatus(timeline?.attempts ?? [], i, done)),
+    [stops, timeline, done],
+  );
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (playback.player.phase === 'finished') collapse(false);
@@ -303,14 +322,14 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       if (y < 0 || y + target.offsetHeight > list.clientHeight)
         list.scrollTop += y - list.clientHeight / 2;
     }
-  }, [delivered, mode, playback.player.phase]);
+  }, [visited, mode, playback.player.phase]);
   const optimized = mode === 'optimized';
   const count = stops.length - 1;
-  const delta = (result?.original.meters || 0) - (result?.optimized.meters || 0);
+  const delta = (base?.original.meters || 0) - (base?.optimized.meters || 0);
   const costDifference = playback.plans
     ? playback.plans.original.cost - playback.plans.optimized.cost
     : 0;
-  const savedPct = result?.original.meters ? (100 * delta) / result.original.meters : 0;
+  const savedPct = base?.original.meters ? (100 * delta) / base.original.meters : 0;
   const open = (next: Modal) => {
     place(false);
     fail('');
@@ -327,7 +346,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       : open({ kind: 'edit', point: stops[index], index });
   const time = start.split(':').map(Number);
   const startMinutes = time[0] * 60 + time[1];
-  const elapsed = (timeline?.seconds ?? 0) / 60;
+  const elapsed = ((timeline?.seconds ?? 0) + drift) / 60;
   const snapshot: Snapshot | undefined =
     frame && timeline && route && result
       ? { frame, timeline, route, result, geo, scenario }
@@ -355,7 +374,23 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     working(true);
     fail('');
     try {
-      const next = await dispatch(snapshot, event, (body) => postRoute(JSON.stringify(body)));
+      // On leaving the automated benchmark, carry its completed visits into
+      // the interactive preview so they stay in the history and payload model.
+      const t = snapshot.timeline;
+      const source = auto
+        ? {
+            ...snapshot,
+            timeline: {
+              ...t,
+              attempts: t.legs.slice(0, snapshot.frame.visited).map((l) => ({
+                stop: l.stop,
+                outcome: 'delivered' as const,
+                wait: l.rawDeparture - l.rawArrival,
+              })),
+            },
+          }
+        : snapshot;
+      const next = await dispatch(source, event, (body) => postRoute(JSON.stringify(body)));
       playback.reroute(next);
       collapse(false);
       highlight(null);
@@ -379,7 +414,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       result && route && timeline
         ? route.order.map((i, pos) => ({
             ...stops[i],
-            ...(!i && pos && !loop
+            ...(!i && pos && !returns
               ? {
                   name: 'End of route',
                   lat: timeline.path.at(-1)![0],
@@ -389,11 +424,32 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             index: i,
             position: pos,
             distance: route.legs[pos - 1]?.meters ?? 0,
-            arrival: eta(startMinutes + (timeline.legs[pos - 1]?.arrival ?? 0) / 60),
-            offset: !i && pos && !loop ? 0 : result.snapped[i].offset,
+            arrival: eta(
+              startMinutes +
+                ((timeline.legs[pos - 1]?.arrival ?? 0) + (pos > visited + 1 ? drift : 0)) / 60,
+            ),
+            state: listState[i],
+            packageNumber: timeline.packages.indexOf(i) + 1,
+            visible: !i || route.order.lastIndexOf(i) === pos,
+            success:
+              !!i &&
+              (listState[i] === 'Delivered' ||
+                (!timeline.attempts.length && pos <= (frame?.delivered ?? 0))),
+            offset: !i && pos && !returns ? 0 : result.snapped[i].offset,
           }))
         : [],
-    [result, route, timeline, stops, startMinutes, loop],
+    [
+      result,
+      route,
+      timeline,
+      stops,
+      startMinutes,
+      returns,
+      drift,
+      visited,
+      listState,
+      frame?.delivered,
+    ],
   );
   async function commit(next: Trip, view: RouteMode = mode) {
     if (!canEdit || busy) return;
@@ -433,7 +489,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       if (command.action !== 'confirm') playback.reset(partner ? 'optimized' : 'original');
       highlight(null);
       collapse(false);
-      close();
+      if (command.action !== 'confirm') close();
       notify(success);
     } catch (err) {
       if (modal) fail(message(err));
@@ -461,6 +517,31 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       'Batch reserved. You can simulate the route or start deliveries.',
     );
   }
+  async function record(outcome: Outcome | 'returned', reason?: string) {
+    if (!handover || modal?.kind !== 'confirm' || modal.handover !== handover || busy) return;
+    fail('');
+    if (active)
+      return operate(
+        {
+          action: 'confirm',
+          batch: active.id,
+          stop: nextId,
+          visit: visited,
+          outcome,
+          reason,
+          wait: waitingSeconds(playback.player),
+        },
+        '',
+      );
+    working(true);
+    try {
+      await playback.confirmPreview(outcome, reason);
+    } catch (err) {
+      fail(message(err));
+    } finally {
+      working(false);
+    }
+  }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!modal) return;
@@ -474,8 +555,6 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         );
       if (modal.kind === 'start' && job && base)
         return operate({ action: 'start', batch: job.id }, 'Delivery run started.');
-      if (modal.kind === 'confirm' && active)
-        return operate({ action: 'confirm', batch: active.id, stop: nextId }, '');
       if (modal.kind === 'import') {
         const rows = await parseCSV(f.get('stops'), 51);
         const trip = { ...draft, stops: toStops(rows) };
@@ -520,6 +599,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         'itinerary.csv',
         journey.map((s) => ({
           sequence: s.position,
+          package_number: s.packageNumber || '',
+          outcome: timeline?.attempts[s.position - 1]?.outcome,
+          reason: timeline?.attempts[s.position - 1]?.reason,
+          wait_seconds: timeline?.attempts[s.position - 1]?.wait,
           name: s.name,
           weight_kg: s.weight_kg,
           arrival: s.arrival,
@@ -552,7 +635,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           geometry: {
             type: 'Point',
             coordinates:
-              !s.index && s.position && !loop
+              !s.index && s.position && !returns
                 ? [s.lng, s.lat]
                 : [...geo.points[result.snapped[s.index].node]].reverse(),
           },
@@ -755,16 +838,17 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             </button>
             <div className="list" ref={listRef}>
               {journey
-                .filter((s) => !statuses || !s.position || !!s.index)
+                .filter((s) => s.visible && (!statuses || !s.position || !!s.index))
                 .map((s, pos) => (
                   <div
                     key={s.position}
+                    data-state={s.index ? listState[s.index] : undefined}
                     className={
                       'stop ' +
                       (hover === s.index ? 'highlighted ' : '') +
-                      (pos && pos <= delivered
+                      (s.success
                         ? 'completed'
-                        : frame?.leg && pos === delivered + 1
+                        : frame?.leg && s.position === visited + 1
                           ? 'upcoming'
                           : '')
                     }
@@ -773,16 +857,22 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   >
                     <button className="entry" onClick={() => edit(s.index)}>
                       <div className={'number ' + (!s.index ? 'warehouse' : '')}>
-                        {!s.index ? <Warehouse /> : pos <= delivered ? <Check /> : pos}
+                        {!s.index ? <Warehouse /> : s.success ? <Check /> : s.packageNumber}
                       </div>
                       <div className="detail">
                         <strong>
-                          {!s.index && pos ? (loop ? 'Return to hub' : 'End of route') : s.name}
+                          {!s.index && pos ? (returns ? 'Return to hub' : 'End of route') : s.name}
                         </strong>
                         <small>
-                          {scenario?.priority.includes(stops[s.index]) && pos > delivered ? (
+                          {scenario?.priority.includes(stops[s.index]) &&
+                          s.position > visited &&
+                          s.state === 'Pending' ? (
                             <b className="urgent">Urgent · </b>
                           ) : null}
+                          {!!s.index &&
+                            ['Reattempt', 'Return pending', 'Returned'].includes(s.state) && (
+                              <b>{s.state} · </b>
+                            )}
                           {pos ? (
                             !s.index ? (
                               'Finish'
@@ -794,7 +884,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                           ) : (
                             'Starting point'
                           )}
-                          {!statuses && pos > 0 && ' · ' + dist(s.distance)}
+                          {!statuses &&
+                            pos > 0 &&
+                            (s.state === 'Pending' || s.success) &&
+                            ' · ' + dist(s.distance)}
                         </small>
                       </div>
                       {statuses && s.index !== 0 ? (
@@ -873,7 +966,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               ) : canDrive ? (
                 <>
                   <button
-                    className="primary"
+                    className={
+                      'primary' +
+                      (playback.player.phase === 'ready' && !compact ? ' startInList' : '')
+                    }
                     disabled={!route}
                     onClick={() => open({ kind: 'start' })}
                   >
@@ -1010,12 +1106,22 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     )}
                     {statuses && !partner && (
                       <div className="legend stateKey">
-                        {['Available', 'Reserved', 'On route', 'Delivered'].map((s) => (
-                          <span key={s}>
-                            <i data-state={s} />
-                            {s}
-                          </span>
-                        ))}
+                        {[
+                          'Available',
+                          'Reserved',
+                          'On route',
+                          'Delivered',
+                          'Reattempt',
+                          'Return pending',
+                          'Returned',
+                        ]
+                          .filter((state) => statuses.includes(state))
+                          .map((s) => (
+                            <span key={s}>
+                              <i data-state={s} />
+                              {s}
+                            </span>
+                          ))}
                       </div>
                     )}
                     {!statuses && !adding && route && !!count && (
@@ -1064,7 +1170,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 <DeliveryPanel
                   job={active}
                   frame={frame}
-                  confirm={() => open({ kind: 'confirm' })}
+                  report={showReport}
+                  confirm={askForConfirmation}
+                  playback={playback}
+                  startMinutes={startMinutes}
                   another={() => {
                     matching.another();
                     playback.reset('optimized');
@@ -1074,6 +1183,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               {!adding && !picking && result && canDrive && !active && (
                 <SimulationPanel
                   playback={playback}
+                  report={showReport}
+                  confirm={askForConfirmation}
+                  startDeliveries={() => open({ kind: 'start' })}
                   inject={() => open({ kind: 'inject' })}
                   history={() => open({ kind: 'history' })}
                   startMinutes={startMinutes}
@@ -1128,7 +1240,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   <div>
                     <span>
                       <Clock3 />
-                      Est. duration
+                      {done ? 'Trip duration' : 'Est. duration'}
                     </span>
                     <b>{route ? Math.round(elapsed) + ' min' : '—'}</b>
                   </div>
@@ -1169,7 +1281,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                         {scenario
                           ? 'Trip time change'
                           : optimized
-                            ? 'Distance saved'
+                            ? timeline?.attempts.length
+                              ? 'Planned saving'
+                              : 'Distance saved'
                             : 'Possible saving'}
                       </span>
                       <b>
@@ -1185,7 +1299,15 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       )}
       {modal && (
         <Dialog
-          title={headings[modal.kind]}
+          title={
+            modal.kind === 'confirm'
+              ? !active
+                ? 'Simulated handover'
+                : nextId
+                  ? 'Confirm delivery'
+                  : 'Confirm depot return'
+              : headings[modal.kind]
+          }
           close={() => {
             if (!busy) close();
           }}
@@ -1258,8 +1380,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 {job.partner} · {data.vehicle?.name} · {kg(load)}
               </p>
               <p>
-                Follow the optimized route and confirm each delivery at handover. Starting closes
-                the simulation and locks the vehicle and order for this batch.
+                The trip clock keeps running at each stop. Record the outcome to continue.
+                Reattempts go to the end of the route. Return undelivered packages to the warehouse.
               </p>
               <div className="foot">
                 <button className="primary" disabled={busy}>
@@ -1269,32 +1391,52 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               </div>
             </form>
           )}
-          {modal.kind === 'confirm' && active && (
-            <form onSubmit={submit}>
-              <h3>{stops[nextId].name}</h3>
-              <p>
-                {nextId
-                  ? 'Confirm you handed over the ' +
-                    kg(stops[nextId].weight_kg!) +
-                    ' package at this stop.'
-                  : 'Confirm that you returned to the depot.'}
-              </p>
-              <div className="foot">
-                <button className="primary" disabled={busy}>
-                  <Check />
-                  {nextId ? 'Mark delivered' : 'Finish trip'}
-                </button>
-              </div>
-            </form>
+          {modal.kind === 'confirm' && modal.handover === handover && frame && timeline && (
+            <HandOver
+              key={handover}
+              timeline={timeline}
+              frame={frame}
+              start={startMinutes}
+              busy={busy}
+              preview={!active}
+              save={record}
+            />
+          )}
+          {modal.kind === 'attempts' && timeline && (
+            <AttemptHistory
+              attempts={timeline.attempts}
+              order={timeline.packages}
+              stops={stops}
+              returned={done}
+            />
+          )}
+          {modal.kind === 'report' && timeline && (
+            <TripReport timeline={timeline} preview={!active} />
           )}
           {modal.kind === 'details' && stops[modal.index] && (
             <>
               <h3>{stops[modal.index].name}</h3>
               <p>
-                {modal.index
-                  ? kg(stops[modal.index].weight_kg!) + ' package · ' + service + ' min service'
-                  : 'Starting depot'}
+                {modal.index ? kg(stops[modal.index].weight_kg!) + ' package' : 'Starting depot'}
               </p>
+              {assignedBatch && (
+                <AttemptHistory
+                  attempts={history(assignedBatch)}
+                  order={assignedBatch.order}
+                  stops={assignedBatch.trip.stops}
+                  only={assignedBatch.ids.indexOf(detailIndex) + 1}
+                  returned={assignedBatch.returned}
+                />
+              )}
+              {!!modal.index && partner && job && timeline && (
+                <AttemptHistory
+                  attempts={timeline.attempts}
+                  order={timeline.packages}
+                  stops={stops}
+                  only={modal.index}
+                  returned={done}
+                />
+              )}
               <p>
                 {stops[modal.index].lat}, {stops[modal.index].lng}
               </p>
@@ -1337,7 +1479,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     {(
                       [
                         ['speed', 'Average speed (km/h)', speed, 1, 150],
-                        ['service', 'Minutes per drop', service, 0, 180],
+                        ['service', 'Est. minutes per drop', service, 0, 180],
                       ] as const
                     ).map(([name, title, value, min, max]) => (
                       <label key={name}>
@@ -1359,8 +1501,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     Return to depot
                   </label>
                   <p>
-                    Travel times are estimates. The delivery partner selects a vehicle and traffic
-                    level before departure.
+                    Minutes per drop are used for planning and Auto Compare. Interactive trips
+                    measure the time spent at each stop.
                   </p>
                 </>
               ) : modal.kind === 'import' ? (
@@ -1463,10 +1605,13 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               </div>
             </form>
           )}
-          {modal.kind === 'compare' && result && (
+          {modal.kind === 'compare' && base && (
             <>
-              <p>Same stops and depot, measured on the same directed road network.</p>
-              {comparison(result).map(([key, val]) => (
+              <p>
+                Planned routes use the same depot and stops. Live reattempts and detours are
+                excluded.
+              </p>
+              {comparison(base).map(([key, val]) => (
                 <div className="measure" key={key}>
                   <div>
                     {key}
@@ -1474,7 +1619,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   </div>
                   <progress
                     value={val}
-                    max={Math.max(1, result.nearestMeters, result.original.meters)}
+                    max={Math.max(1, base.nearestMeters, base.original.meters)}
                   />
                 </div>
               ))}
@@ -1483,7 +1628,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 {costDifference >= 0 ? 'estimated fuel savings' : 'extra estimated fuel cost'}
               </h3>
               <p>
-                {result.exact
+                {base.exact
                   ? 'Up to 12 deliveries, dynamic programming finds the shortest order on this graph.'
                   : 'Above 12 deliveries, 2-opt improves both the original and nearest-neighbour orders. The shorter result may still be suboptimal.'}{' '}
                 Stops snap to connected road vertices. Routes are for planning only.

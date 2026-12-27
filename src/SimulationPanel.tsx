@@ -17,7 +17,8 @@ import { rates } from './simulation.ts';
 import type { Playback } from './usePlayback.ts';
 import type { RouteMode } from '../shared.ts';
 
-import { eta, km, money, duration } from './format.ts';
+import { QueueCounts } from './Handover.tsx';
+import { eta, km, money, duration, clock, arrivalClock } from './format.ts';
 import { changeSummary } from './EventForm.tsx';
 const names = { optimized: 'Optimized', original: 'Original' };
 interface PanelProps {
@@ -26,19 +27,22 @@ interface PanelProps {
   startMinutes: number;
   compact: boolean;
   collapse: () => void;
+  report: () => void;
+  confirm: () => void;
+  startDeliveries: () => void;
   inject: () => void;
   history: () => void;
 }
 function Comparison({ playback }: Pick<PanelProps, 'playback'>) {
-  const { original: a, optimized: b } = playback.plans!;
-  const { drops } = a;
+  const { original: a, optimized: b } = playback.comparison!;
+
   const savings = a.distance ? (100 * (a.distance - b.distance)) / a.distance : 0;
   const rows = [
     ['Distance', km(a.distance), km(b.distance)],
-    ['Est. time', duration(a.seconds), duration(b.seconds)],
+    [a.attempts.length ? 'Trip time' : 'Est. time', duration(a.seconds), duration(b.seconds)],
     ['Fuel', a.liters.toFixed(2) + ' L', b.liters.toFixed(2) + ' L'],
     ['Fuel cost', money(a.cost), money(b.cost)],
-    ['Delivered', drops + ' / ' + drops, drops + ' / ' + drops],
+    ['Delivered', a.delivered + ' / ' + a.drops, b.delivered + ' / ' + b.drops],
   ];
   return (
     <>
@@ -61,7 +65,7 @@ function Comparison({ playback }: Pick<PanelProps, 'playback'>) {
         </tbody>
       </table>
       <div className="savings">
-        <TrendingDown /> {savings.toFixed(1)}% shorter{' '}
+        <TrendingDown /> {Math.abs(savings).toFixed(1)}% {savings >= 0 ? 'shorter' : 'longer'}{' '}
         <span>
           {money(Math.abs(a.cost - b.cost))} {a.cost >= b.cost ? 'saved' : 'extra'}
         </span>
@@ -78,6 +82,9 @@ export default function SimulationPanel({
   compact,
   collapse,
   inject,
+  report,
+  confirm,
+  startDeliveries,
   history,
 }: PanelProps) {
   const { player, frame, timeline, start, toggle, setRate } = playback;
@@ -90,18 +97,20 @@ export default function SimulationPanel({
   const compare = done && finished[other];
   const { trip, drops } = timeline;
   const leg = frame ? frame.leg : timeline.legs[0];
-  const progress = frame?.progress ?? 0;
-  const status = ready
-    ? 'Ready'
-    : done
-      ? 'Complete'
-      : phase === 'paused'
-        ? 'Paused'
-        : frame?.repair
-          ? 'Repair'
-          : frame?.serving
-            ? 'At stop'
-            : 'Live';
+  const progress = done ? 1 : Math.min(frame?.progress ?? 0, 0.99);
+  const status = playback.waiting
+    ? 'Confirm'
+    : ready
+      ? 'Ready'
+      : done
+        ? 'Complete'
+        : phase === 'paused'
+          ? 'Paused'
+          : frame?.repair
+            ? 'Repair'
+            : frame?.serving
+              ? 'At stop'
+              : 'Live';
   const title = scenario
     ? 'Replanned route'
     : compare
@@ -110,7 +119,12 @@ export default function SimulationPanel({
         ? 'Route simulation'
         : names[mode] + ' route';
   const playButton = ready || phase === 'paused';
-  const controls = (
+  const controls = playback.waiting ? (
+    <button className="primary replay" onClick={confirm}>
+      <PackageCheck />
+      Review handover
+    </button>
+  ) : (
     <div className="controls">
       {!ready && (
         <button
@@ -166,9 +180,24 @@ export default function SimulationPanel({
       {compact ? (
         !ready && !done && controls
       ) : compare ? (
-        <Comparison playback={playback} />
+        <>
+          <Comparison playback={playback} />
+          {!!timeline.attempts.length && <QueueCounts timeline={timeline} done open={report} />}
+        </>
       ) : (
         <>
+          {ready && (
+            <button className="primary startOnMap" onClick={startDeliveries}>
+              <PackageCheck />
+              Start deliveries
+              <ArrowRight />
+            </button>
+          )}
+          {ready && (
+            <p className="previewHint">
+              Preview only. Use <b>Start deliveries</b> to record handovers.
+            </p>
+          )}
           {auto && (
             <div className="sequence">Auto Compare · Run {mode === 'original' ? 1 : 2} of 2</div>
           )}
@@ -185,13 +214,15 @@ export default function SimulationPanel({
             <div className="next">
               <div>
                 <small>
-                  {frame?.serving
-                    ? 'Delivering at'
-                    : ready
-                      ? 'First stop'
-                      : scenario?.priority.includes(trip.stops[leg.stop])
-                        ? 'Urgent stop'
-                        : 'Next stop'}
+                  {playback.waiting
+                    ? 'Awaiting confirmation'
+                    : frame?.serving
+                      ? 'Delivering at'
+                      : ready
+                        ? 'First stop'
+                        : scenario?.priority.includes(trip.stops[leg.stop])
+                          ? 'Urgent stop'
+                          : 'Next stop'}
                 </small>
                 <strong>
                   {leg.stop
@@ -203,14 +234,22 @@ export default function SimulationPanel({
               </div>
               <div>
                 <small>
-                  {frame?.repair ? 'Repair left' : frame?.serving ? 'Service left' : 'ETA'}
+                  {playback.waiting
+                    ? 'Arrived'
+                    : frame?.repair
+                      ? 'Repair left'
+                      : frame?.serving
+                        ? 'Arrived'
+                        : 'ETA'}
                 </small>
                 <strong>
-                  {frame?.repair
-                    ? duration(frame.repair)
-                    : frame?.serving
-                      ? duration(leg.departure - frame.elapsed)
-                      : eta(startMinutes + leg.arrival / 60)}
+                  {playback.waiting
+                    ? arrivalClock(startMinutes, leg.arrival)
+                    : frame?.repair
+                      ? duration(frame.repair)
+                      : frame?.serving
+                        ? arrivalClock(startMinutes, leg.arrival)
+                        : eta(startMinutes + leg.arrival / 60)}
                 </strong>
               </div>
             </div>
@@ -218,8 +257,8 @@ export default function SimulationPanel({
           {frame && (
             <dl>
               <div>
-                <dt>Elapsed time</dt>
-                <dd>{duration(frame.elapsed)}</dd>
+                <dt>Trip clock</dt>
+                <dd data-clock="elapsed">{clock(frame.elapsed)}</dd>
               </div>
               <div>
                 <dt>Covered</dt>
@@ -238,8 +277,8 @@ export default function SimulationPanel({
                 <dd>{money(frame.cost)}</dd>
               </div>
               <div>
-                <dt>Trip clock</dt>
-                <dd>{eta(startMinutes + Math.floor(frame.elapsed / 60))}</dd>
+                <dt>Local time</dt>
+                <dd>{arrivalClock(startMinutes, frame.elapsed)}</dd>
               </div>
             </dl>
           )}
@@ -256,6 +295,7 @@ export default function SimulationPanel({
             <b>{done ? 100 : Math.floor(progress * 100)}%</b>
           </div>
           <progress aria-label="Trip progress" max={1} value={progress} />
+          {frame && !auto && <QueueCounts timeline={timeline} done={done} open={report} />}
           {done && scenario ? (
             <button className="primary replay" onClick={() => playback.reset()}>
               Return to saved plan <ArrowRight />
@@ -272,7 +312,7 @@ export default function SimulationPanel({
           ) : (
             controls
           )}
-          {!ready && !done && (
+          {!ready && !done && !playback.waiting && (
             <button className="inject" disabled={!!frame?.repair} onClick={inject}>
               <Zap /> Inject event
             </button>

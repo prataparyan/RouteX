@@ -38,8 +38,28 @@ Vite reloads client changes during development. Node runs the server and scripts
 2. Open **Delivery partner → Select vehicle**. Enter a rider name, choose a vehicle, check its available capacity in kg and select **Find my batch**. A motorcycle with 50 kg free gets five nearby packages weighing 50 kg on a fresh sample pool.
 3. Review the proposed stops, road distance, ETA and weight. **Reject** skips that exact combination for this rider in this tab. Other riders can still claim those packages. **Review rejected batches** resets the list when alternatives run out. **Accept batch** reserves the entire group. Until departure, **Release batch** puts those packages back.
 4. Use **Switch rider → New rider** to try another vehicle against the remaining pool. Open a second tab to keep the warehouse dashboard visible. Availability and handovers refresh automatically.
-5. With a reserved batch, choose **Start simulation** for a preview or **Start deliveries** to lock the optimized order. Use **Confirm delivery → Mark delivered** at each handover and confirm the depot return on round trips. **Find another batch** looks for a second trip. A simulation cannot confirm a package.
-6. Warehouse markers and the list distinguish available, reserved, on-route and delivered packages. **Batch activity** shows the rider, vehicle, delivery count and remaining load for each batch.
+5. Choose **Start deliveries** to follow the optimized route. Every address opens a handover prompt, even at 120×. Closing it leaves the vehicle stationary and the clock running. Use **Confirm delivery** to reopen it.
+6. The delivery dashboard shows pending packages, queued retries and parcels to return. Select that row to see attempt history. The warehouse manager can open **Batch activity** or select an individual package to inspect attempts, timestamps and reasons.
+
+### Delivery outcomes and FIFO retries
+
+| Action | What happens |
+| --- | --- |
+| **Delivered** | The rider unloads this parcel, the warehouse delivery count increases and mileage updates. |
+| **Reattempt later** | The parcel stays on board. RouteX adds a visit after all scheduled customers, ahead of the depot. The rider can make up to three attempts in total. |
+| **Not delivered** | Choose a failure reason. The parcel stays on board and changes to **Return pending** until warehouse handover. |
+
+If the rider defers B and then D on a route through A, B, C, D and E, the remaining order after D is E → B → D. Deferring B again leaves D → B. The [queue logic](src/attempts.ts) preserves the driven path and computes the road legs for each new visit. A preview event can change the order of unvisited customers while the retry queue stays in first-in, first-out order. Two parcels at one address get separate prompts.
+
+![Delivery actions with a running trip clock, arrival time and remaining load](docs/handover.png)
+
+The clock uses simulated driving time plus elapsed wall time at each stop. At a handover, a second of waiting adds one second to the trip, regardless of playback speed. Distance and fuel stay fixed. Upcoming ETAs reflect the time spent waiting and use the configured average for future stops. Driving resumes at the selected speed. The initial estimate and Auto Compare use the average per drop.
+
+Blue pins mark pending deliveries, orange pins mark retries, green pins mark deliveries and red pins mark returns. Failed packages require a warehouse visit even on a one-way route. **Confirm warehouse return** clears the remaining load and changes those packages to **Returned**. Returned parcels stay separate from delivered and available packages. A one-way trip without failures ends after the final delivery.
+
+The final **Trip report** shows first-attempt successes, deliveries after retries, returns, total attempts, success rate, driving and waiting times, distance and fuel estimates. Expand a package to see its history. Select **Find another batch** for a new trip.
+
+Reloading the same tab restores the trip clock, queue and current handover. The browser keeps playback checkpoints and simulated outcomes in session storage. SQLite stores the accepted batch, recorded visits, failure reasons, retry legs and warehouse return. A failed save leaves the current package pending. Duplicate or stale submissions cannot advance another visit.
 
 ![Nearby motorcycle batch with capacity, route and accept or reject controls](docs/matching.png)
 
@@ -102,10 +122,10 @@ Each full 5 kg above the threshold adds one penalty step. The sample van leaves 
 
 ## Try the simulation
 
-1. After accepting the full sample with a delivery van, choose **Original** or **Optimized** to play that order immediately. **Start simulation** plays the selected order. The sample starts with the optimized route selected.
-2. Set the playback speed to **120×** and click **Auto Compare** to watch both sample trips in about one minute. You can pause, resume, restart or change the playback speed at any point. The 1×, 10×, 30×, 60× and 120× settings change only how fast the simulation plays. Restart during Auto Compare starts the pair again.
+1. After accepting the full sample with a delivery van, choose **Original** or **Optimized** to play that order immediately. **Start simulation** plays the selected order. Both interactive previews offer the same three delivery actions as a saved trip. Preview choices stay in this tab and leave warehouse records unchanged.
+2. Set the playback speed to **120×** and click **Auto Compare** to watch both sample trips in about one minute. Auto Compare is an unattended benchmark and skips handover prompts. You can pause, resume, restart or change the playback speed at any point. The 1×, 10×, 30×, 60× and 120× settings change only how fast the simulation plays. Restart during Auto Compare starts the pair again.
 3. Watch the van follow the road vertices. Grey lines show travelled roads. Green markers indicate completed deliveries. The dashboard tracks simulated time, distance, fuel use, cost and the next stop. It sits below the map on narrow screens.
-4. Finish both runs in either order to see the comparison. With the default sample, the original trip is 18.63 km and the optimized trip is 8.21 km. Both include eight three-minute deliveries and a return to the hub.
+4. Finish both runs in either order to see the comparison. With the default sample, the original trip is 18.63 km and the optimized trip is 8.21 km. The Auto Compare estimates below include eight three-minute handovers and a return to the hub. Manual runs reflect your own waits and reattempts.
 
 | Sample round trip | Original | Optimized |
 | --- | ---: | ---: |
@@ -170,7 +190,7 @@ The [simulation](src/simulation.ts) interpolates between actual road vertices us
 
 [stops.csv](public/stops.csv) has name, lat, lng and weight_kg columns. Row one is the depot. Remaining rows are delivery stops in the input order. The example names and destinations are illustrative. The street geometry comes from OpenStreetMap.
 
-Coordinates are snapped to a vertex in the largest strongly connected part of the directed street graph. The UI displays the snap distance when you edit a stop. Points outside the area or farther than 250 m from a connected vertex are rejected. Two deliveries can share a road vertex. Each still incurs a separate service time.
+Coordinates are snapped to a vertex in the largest strongly connected part of the directed street graph. The UI displays the snap distance when you edit a stop. Points outside the area or farther than 250 m from a connected vertex are rejected. Two deliveries can share a road vertex. Each has a separate handover.
 
 Traffic and breakdowns are simulated. RouteX has no live traffic or GPS feed and omits turn restrictions, some access rules and the final walk from a road vertex to an address. Time and fuel figures are estimates based on the editable settings. Use it for comparing plans. Verify actual driving directions separately.
 
@@ -185,7 +205,7 @@ Traffic and breakdowns are simulated. RouteX has no live traffic or GPS feed and
 
 The [dispatch logic](src/dispatch.ts) retains the completed route and the portion leading to the next usable junction. Only pending stops, the current junction, the original depot, priority count and road changes go to the server. Each request builds its own road weights. The C++ solver visits the urgent stops in the requested order, then optimizes the remaining visits with the original depot as the optional finish. The exact solver applies when at most 12 stops remain free to reorder. With traffic enabled, the objective is estimated driving time, so the fastest route may be longer.
 
-The [timeline](src/simulation.ts) tracks cumulative travel cost separately from physical distance. Congestion lowers speed and fuel efficiency on the affected section. Distance still uses the physical road lengths. Breakdown intervals pause driving and service time.
+The [timeline](src/simulation.ts) tracks cumulative travel cost separately from physical distance. Congestion lowers speed and fuel efficiency on the affected section. Distance still uses the physical road lengths. Breakdowns add repair time while the vehicle stays still.
 
 ### API
 
@@ -207,7 +227,7 @@ For a live update, include an optional `dispatch` object with `origin` (a connec
 
 Run `npm test` for the automated tests and `npm run benchmark` to reproduce the sample and seeded trials. The [GitHub Actions workflow](.github/workflows/check.yml) runs the test suite and production build on pushes and pull requests.
 
-The [matching and pool tests](test/pool.test.ts) verify nearby grouping, multiple riders, duplicate destinations, capacity enforcement, concurrent claims, release, second trips and restart recovery. The [manifest tests](test/manifest.test.ts) cover CSV validation, assignment isolation, vehicle limits, load changes, order enforcement, congestion and fuel across pickups and cancellations. The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
+The [handover tests](test/handover.test.ts) cover high-speed playback, same-address packages, pending stops on reload, real-time waits at 120×, unsuccessful handovers, depot returns and preview isolation. The [matching and pool tests](test/pool.test.ts) verify nearby grouping, multiple riders, duplicate destinations, capacity enforcement, concurrent claims, stale visit rejection, FIFO retries, mandatory warehouse returns, release, second trips and restart recovery. The [manifest tests](test/manifest.test.ts) cover CSV validation, assignment isolation, vehicle limits, load changes, order enforcement, congestion and fuel across pickups and cancellations. The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
 
 With the included eight delivery points, the sample input order produces a 55.9% distance reduction. Across 15 seeded permutations of those same points the median reduction is 43.6%. This measures sensitivity to visit order on one local network. It cannot establish savings across a fleet. Benchmark timings include snapping, native process startup, graph transfer and decoding.
 

@@ -19,7 +19,8 @@ import {
   type PoolView,
   type Rider,
 } from '../src/matching.ts';
-import { presets, complete } from '../src/manifest.ts';
+import { extendRoute } from '../src/attempts.ts';
+import { presets, complete, needsDepot, remainingLoad } from '../src/manifest.ts';
 
 const stops = Papa.parse<Stop>(readFileSync('public/stops.csv', 'utf8'), {
   header: true,
@@ -222,4 +223,68 @@ test('restarts preserve reservations and confirmed stops, then a second trip use
   const accepted = await server.request(a, { ...cmd, ids: next.ids });
   assert.equal(accepted.status, 200);
   assert.notEqual(accepted.view.mine, batch);
+});
+
+test('FIFO retries survive a restart, enforce the third attempt and force a return on a one-way trip', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'routex-attempts-'));
+  const path = join(dir, 'test.sqlite');
+  let server = await serve(path);
+  t.after(async () => {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const key = randomUUID();
+  const send = (cmd?: unknown) => server.request(key, cmd);
+  const upload = await send({ action: 'publish', previous: null, trip: { ...trip, loop: false } });
+  const ids = suggestions(upload.pool, 50)[0].ids;
+  const batch = (await send({ action: 'accept', rider, pool: upload.pool.id, ids })).view.mine!;
+  const start = (await send({ action: 'start', batch })).pool.batches[0];
+  const order = start.order!;
+  const [a, b, ...rest] = order;
+  const log = (visit: number, stop: number, outcome: string, reason?: string) =>
+    send({ action: 'confirm', batch, visit, stop, outcome, reason, wait: visit + 1 });
+  assert.equal((await log(0, a, 'failed')).status, 400);
+  assert.equal((await log(0, a, 'returned')).status, 400);
+  assert.equal((await log(0, b, 'retry')).status, 409);
+  const simultaneous = await Promise.all([log(0, a, 'retry'), log(0, a, 'retry')]);
+  assert.deepEqual(simultaneous.map((r) => r.status).sort(), [200, 409]);
+  const second = await log(1, b, 'retry');
+  assert.deepEqual(second.pool.batches[0].order, [...order, a, b]);
+  assert.equal(packageStatus(second.pool, ids[a - 1]), 'Reattempt');
+  assert.equal(poolTotals(second.pool).delivered, 0);
+  await server.close();
+  server = await serve(path);
+  const restored = (await send()).pool.batches[0];
+  assert.deepEqual(restored.order, [...order, a, b]);
+  assert.equal(restored.attempts?.[1].wait, 2);
+  assert.equal(remainingLoad(restored), 50);
+  for (const [i, id] of rest.entries())
+    assert.equal((await log(i + 2, id, 'delivered')).status, 200);
+  const n = order.length;
+  assert.equal((await log(n, b, 'delivered')).status, 409);
+  assert.equal((await log(n, a, 'retry')).status, 200);
+  assert.equal((await log(n + 1, b, 'delivered')).status, 200);
+  assert.equal((await log(n + 2, a, 'retry')).status, 409);
+  const fail = await log(n + 2, a, 'failed', 'Incorrect address');
+  const job = fail.pool.batches[0];
+  assert.equal(packageStatus(fail.pool, ids[a - 1]), 'Return pending');
+  assert.equal(job.attempts?.at(-1)?.reason, 'Incorrect address');
+  assert.equal(complete(job), false);
+  assert.equal(remainingLoad(job), job.trip.stops[a].weight_kg);
+  const base = await plan(job.trip);
+  const route = extendRoute(base.optimized, job.order!, needsDepot(job), job.tail);
+  assert.deepEqual(route.order, [0, ...order, a, b, a, 0]);
+  for (const [i, leg] of route.legs.entries()) {
+    assert.equal(leg.path[0], base.snapped[route.order[i]].node);
+    assert.equal(leg.path.at(-1), base.snapped[route.order[i + 1]].node);
+  }
+  assert.equal((await log(n + 3, 0, 'delivered')).status, 400);
+  const finish = await log(n + 3, 0, 'returned');
+  assert.equal(packageStatus(finish.pool, ids[a - 1]), 'Returned');
+  assert.equal(complete(finish.pool.batches[0]), true);
+  assert.equal(remainingLoad(finish.pool.batches[0]), 0);
+  assert.equal(poolTotals(finish.pool).claimed, 0);
+  assert.equal(poolTotals(finish.pool).returned, 1);
+  assert.equal(poolTotals(finish.pool).delivered, order.length - 1);
+  assert.equal((await log(n + 3, 0, 'returned')).status, 409);
 });

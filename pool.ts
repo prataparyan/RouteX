@@ -7,6 +7,9 @@ import {
   assign,
   complete,
   confirmStop,
+  history,
+  needsDepot,
+  type Assignment,
   startDelivery,
   validWeight,
   vehicleError,
@@ -20,6 +23,7 @@ import {
   type PoolView,
   type Rider,
 } from './src/matching.ts';
+import { appendVisit, maxAttempts, reasons } from './src/attempts.ts';
 import type { Trip } from './src/utils.ts';
 
 interface State {
@@ -98,6 +102,67 @@ function parseRider(r: unknown): Rider {
   };
 }
 
+async function recordVisit(
+  b: Assignment,
+  input: Record<string, unknown>,
+  compute: (input: unknown) => Promise<RouteResult>,
+) {
+  const visits = history(b);
+  const id = b.order?.[visits.length] ?? 0;
+  // Accept older success-only clients until the first retry or failure.
+  const legacy =
+    input.outcome === undefined &&
+    input.visit === undefined &&
+    visits.length === b.confirmed.length;
+  conflict(
+    b.order && !complete(b) && input.stop === id && (legacy || input.visit === visits.length),
+    'Only the current visit can be confirmed. Refresh your trip.',
+  );
+  const outcome = legacy ? (id ? 'delivered' : 'returned') : input.outcome;
+  const wait = legacy ? 0 : input.wait;
+  check(
+    typeof wait === 'number' && range(wait, 0, Number.MAX_SAFE_INTEGER / 1000),
+    'Invalid waiting time.',
+  );
+  if (!id) {
+    check(outcome === 'returned' && needsDepot(b), 'Confirm the warehouse return.');
+    return { ...b, returned: true, returnWait: wait };
+  }
+  check(
+    outcome === 'delivered' || outcome === 'retry' || outcome === 'failed',
+    'Choose a delivery outcome.',
+  );
+  const reason =
+    outcome === 'failed' && typeof input.reason === 'string' ? input.reason.trim() : undefined;
+  check(
+    outcome !== 'failed' || (reason && reasons.some((r) => r === reason)),
+    'Choose a reason for this failed delivery.',
+  );
+  conflict(
+    outcome !== 'retry' || visits.filter((a) => a.stop === id).length < maxAttempts - 1,
+    'This is the final attempt.',
+  );
+  const next = confirmStop(b, id, {
+    stop: id,
+    outcome,
+    wait,
+    at: new Date().toISOString(),
+    reason,
+  });
+  const loop = needsDepot(next);
+  if (outcome === 'retry' || (loop && !needsDepot(b))) {
+    const legs = await appendVisit(
+      { ...b.trip, loop },
+      b.order.at(-1)!,
+      outcome === 'retry' ? id : undefined,
+      compute,
+    );
+    const tail = b.tail ?? [];
+    next.tail = [...tail.slice(0, needsDepot(b) ? -1 : undefined), ...legs];
+  }
+  return next;
+}
+
 // The full pool has at most 50 packages. Keeping one small snapshot per revision
 // makes availability checks and all-or-nothing reservations a single transaction.
 export function poolApi(
@@ -129,6 +194,7 @@ export function poolApi(
     check(key && /^[0-9a-f-]{36}$/i.test(key), 'Choose a rider session.');
     // Never hold a database lock across a call to the road solver.
     let upload: Trip | undefined, order: number[] | undefined;
+    let visit: Assignment | undefined;
     if (input.action === 'publish') {
       upload = parseTrip(input.trip);
       await compute(upload);
@@ -137,6 +203,11 @@ export function poolApi(
       const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
       conflict(b && !b.order, 'This batch is no longer ready to start.');
       order = (await compute(b.trip)).optimized.order;
+    } else if (input.action === 'confirm') {
+      const s = read();
+      const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
+      conflict(b, 'This batch belongs to another rider.');
+      visit = await recordVisit(b, input, compute);
     }
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -186,12 +257,13 @@ export function poolApi(
           } else if (input.action === 'start' && order) {
             conflict(!b.order, 'This batch is already on the road.');
             Object.assign(b, startDelivery(b, order));
-          } else if (input.action === 'confirm') {
+          } else if (visit) {
+            // The solver may have yielded to another request for this same rider.
             conflict(
-              b.order && input.stop === (b.order[b.confirmed.length] ?? 0),
-              'Only the next stop can be confirmed.',
+              history(b).length === history(visit).length - Number(!visit.returned),
+              'Another tab recorded this attempt. Refresh your trip.',
             );
-            Object.assign(b, confirmStop(b, input.stop as number));
+            Object.assign(b, visit);
           } else check(false, 'Unknown pool operation.');
         }
         pool.revision++;

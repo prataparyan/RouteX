@@ -9,6 +9,9 @@ import {
   MapPin,
   Boxes,
   ClipboardCheck,
+  Pause,
+  Play,
+  ChevronDown,
   ChevronRight,
 } from 'lucide-react';
 import {
@@ -22,12 +25,16 @@ import {
   mileage,
   presets,
   remainingLoad,
+  history,
   totalLoad,
   traffic,
 } from './manifest.ts';
 import { poolTotals, type Pool, type Rider, type Offer, hasActive } from './matching.ts';
 import type { Trip } from './utils.ts';
-import { money } from './format.ts';
+import { QueueCounts, AttemptHistory } from './Handover.tsx';
+import { money, eta, clock, km } from './format.ts';
+import { rates, type Rate } from './simulation.ts';
+import type { Playback } from './usePlayback.ts';
 import type { Frame } from './simulation.ts';
 
 export function Roles({
@@ -79,7 +86,7 @@ export function WarehousePanel({
         <h2>Delivery pool</h2>
         <span className="status">
           {summary
-            ? summary.total === summary.delivered && !hasActive(pool!)
+            ? summary.total === summary.delivered + summary.returned && !hasActive(pool!)
               ? 'Complete'
               : 'Live'
             : 'Preview'}
@@ -91,7 +98,11 @@ export function WarehousePanel({
             <span>{summary.total} packages</span>
             <b>{kg(totalLoad(pool.trip.stops))} total</b>
           </div>
-          <progress aria-label="Warehouse progress" max={summary.total} value={summary.delivered} />
+          <progress
+            aria-label="Warehouse progress"
+            max={summary.total}
+            value={summary.delivered + summary.returned}
+          />
           <p>
             {live.length
               ? live.length +
@@ -102,7 +113,9 @@ export function WarehousePanel({
                 ' unclaimed'
               : summary.available
                 ? 'Riders can now request nearby packages.'
-                : 'Every package has been delivered.'}
+                : summary.returned
+                  ? summary.returned + ' returned to the warehouse.'
+                  : 'Every package has been delivered.'}
           </p>
           {pool.batches.length > 0 && (
             <button className="activeBatch" onClick={details}>
@@ -111,6 +124,7 @@ export function WarehousePanel({
                 <strong>Batch activity</strong>
                 <small>
                   {pool.batches.length} accepted · {summary.delivered} / {summary.total} delivered
+                  {summary.returned > 0 && ' · ' + summary.returned + ' returned'}
                 </small>
               </span>
               <ChevronRight />
@@ -150,7 +164,12 @@ export function Activity({ pool }: { pool: Pool }) {
             {complete(b) ? 'Completed' : b.order ? 'On route' : 'Reserved'} · {b.confirmed.length}/
             {b.ids.length} delivered · {kg(remainingLoad(b))} left
           </span>
-          <p>{b.ids.map((id) => pool.trip.stops[id].name).join(' · ')}</p>
+          <AttemptHistory
+            attempts={history(b)}
+            stops={b.trip.stops}
+            order={b.order}
+            returned={b.returned}
+          />
         </article>
       ))}
     </div>
@@ -483,7 +502,7 @@ export function PartnerPanel({
         <>
           <p>
             {!available
-              ? 'All packages are reserved or delivered. New suggestions will appear when packages become available.'
+              ? 'No packages are available. New suggestions will appear when the warehouse adds packages or a rider releases a batch.'
               : !profile
                 ? 'Choose your vehicle and available capacity. RouteX groups nearby deliveries for you.'
                 : canRetry
@@ -507,41 +526,49 @@ export function PartnerPanel({
 export function DeliveryPanel({
   job,
   frame,
+  playback,
+  startMinutes,
+  report,
   confirm,
   another,
 }: {
   job: Assignment;
   frame: Frame;
+  playback: Playback;
+  startMinutes: number;
+  report: () => void;
   confirm: () => void;
   another: () => void;
 }) {
-  const id = job.order![job.confirmed.length] ?? 0;
+  const id = frame.leg?.stop ?? 0;
   const next = job.trip.stops[id];
-  const load = remainingLoad(job);
+  const load = frame.load;
   const done = complete(job);
+  const { player, waiting, setRate, toggle } = playback;
+  const paused = player.phase === 'paused';
   return (
     <section className="panel handoff" aria-label="Delivery progress">
       <header>
         <ClipboardCheck />
         <h2>{done ? 'Batch complete' : 'Delivery run'}</h2>
         <span className="status">
-          {job.confirmed.length} / {job.order!.length}
+          {job.confirmed.length} / {job.trip.stops.length - 1} delivered
         </span>
       </header>
       <progress
-        max={job.order!.length}
+        max={job.trip.stops.length - 1}
         value={job.confirmed.length}
         aria-label="Confirmed deliveries"
       />
       {done ? (
         <p>
-          All packages delivered by {job.partner}.{' '}
-          {job.returned ? 'Return to depot confirmed.' : ''}
+          {job.returned ? 'Warehouse return confirmed' : 'Last delivery confirmed'} ·{' '}
+          {job.trip.stops.length - 1 - job.confirmed.length} returned
         </p>
       ) : (
         <div className="next">
           <div>
-            <small>{id ? 'Next delivery' : 'Return to depot'}</small>
+            <small>{waiting ? 'Arrived at' : id ? 'Next delivery' : 'Return to depot'}</small>
             <strong>{next.name}</strong>
           </div>
           {!!id && <b>{kg(next.weight_kg!)}</b>}
@@ -549,20 +576,70 @@ export function DeliveryPanel({
       )}
       <div className="loadLine">
         <span>{kg(load)} on board</span>
-        <b>{mileage(job.trip, load).toFixed(2)} km/L</b>
+        <b>{frame.efficiency.toFixed(2)} km/L</b>
       </div>
-      <p>
-        Estimated fuel so far · {frame.liters.toFixed(2)} L · {money(frame.cost)}
-      </p>
+      <dl>
+        <div>
+          <dt>Trip clock</dt>
+          <dd data-clock="elapsed">{clock(frame.elapsed)}</dd>
+        </div>
+        <div>
+          <dt>Covered</dt>
+          <dd>{km(frame.distance)}</dd>
+        </div>
+        <div>
+          <dt>Remaining</dt>
+          <dd>{km(Math.max(0, playback.timeline!.distance - frame.distance))}</dd>
+        </div>
+        <div>
+          <dt>Fuel used</dt>
+          <dd>{frame.liters.toFixed(2)} L</dd>
+        </div>
+        <div>
+          <dt>Fuel cost</dt>
+          <dd>{money(frame.cost)}</dd>
+        </div>
+        <div>
+          <dt>{done ? 'Finished' : waiting ? 'Arrived' : 'ETA'}</dt>
+          <dd>{eta(startMinutes + (frame.leg?.arrival ?? frame.elapsed) / 60)}</dd>
+        </div>
+      </dl>
+      <QueueCounts timeline={playback.timeline!} done={done} open={report} />
       {done ? (
         <button className="outline" onClick={another}>
           Find another batch <ArrowRight />
         </button>
-      ) : (
+      ) : waiting ? (
         <button className="primary" onClick={confirm}>
           <Check />
           {id ? 'Confirm delivery' : 'Confirm return'}
         </button>
+      ) : (
+        <>
+          <div className="controls">
+            <button className="primary" onClick={toggle}>
+              {paused ? <Play /> : <Pause />}
+              {paused ? 'Resume' : 'Pause'}
+            </button>
+            <label className="rate">
+              <select
+                aria-label="Playback speed"
+                value={player.rate}
+                onChange={(e) => setRate(Number(e.target.value) as Rate)}
+              >
+                {rates.map((rate) => (
+                  <option value={rate} key={rate}>
+                    {rate}×
+                  </option>
+                ))}
+              </select>
+              <ChevronDown />
+            </label>
+          </div>
+          <small className="arrivalHint">
+            {id ? 'Confirm each package on arrival.' : 'Confirm your return at the depot.'}
+          </small>
+        </>
       )}
     </section>
   );

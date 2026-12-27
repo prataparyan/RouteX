@@ -194,3 +194,27 @@ test('the heuristic respects a priority prefix at fleet-sized input and the drop
     /50 deliveries/,
   );
 });
+
+test('a mid-trip priority change keeps earlier attempts and the entire retry queue in order', async () => {
+  const s = await begin(0, 'original');
+  const order = [1, 2, 3, 4, 5, 6, 7, 8, 1, 2];
+  const tail = await plan({ loop: false, stops: [stops[8], stops[1], stops[2], stops[0]] });
+  const legs = [...s.route.legs.slice(0, -1), ...tail.original.legs];
+  const route = { legs, order: [0, ...order, 0], meters: legs.reduce((n, l) => n + l.meters, 0) };
+  const timeline = makeTimeline(route, geo.points, trip, [], undefined, [
+    { stop: 1, outcome: 'retry', wait: 7 },
+    { stop: 2, outcome: 'retry', wait: 15 },
+  ]);
+  const frame = sample(timeline, timeline.legs[1].departure + 3);
+  assert.equal(frame.delivered, 0);
+  assert.equal(frame.visited, 2);
+  const next = await change({ ...s, route, timeline, frame }, { kind: 'priority', stop: stops[7] });
+  assert.deepEqual(next.timeline.attempts, timeline.attempts);
+  assert.equal(next.timeline.drops, 8);
+  assert.equal(next.timeline.trip.stops[next.frame.leg!.stop], stops[7]);
+  assert.deepEqual(
+    next.route.order.slice(-3).map((i) => next.timeline.trip.stops[i]),
+    [stops[1], stops[2], stops[0]],
+  );
+  assert.deepEqual(next.route.legs.slice(0, 2), legs.slice(0, 2));
+});

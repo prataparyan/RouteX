@@ -1,4 +1,5 @@
-import { traffic, type Stop } from '../shared.ts';
+import { maxAttempts, type Attempt } from './attempts.ts';
+import { traffic, type Stop, type Route } from '../shared.ts';
 import type { Trip, StopRow } from './utils.ts';
 
 export const presets = [
@@ -101,6 +102,10 @@ export interface Assignment {
   order?: number[];
   confirmed: number[];
   returned: boolean;
+  attempts?: Attempt[];
+  returnWait?: number;
+  // Road legs added after the last original delivery, including the new return leg.
+  tail?: Route['legs'];
 }
 export function assign(draft: Trip, partner: string): Assignment {
   if (!partner.trim()) throw Error('Enter a delivery partner name.');
@@ -154,16 +159,41 @@ export function startDelivery(job: Assignment, order: number[]): Assignment {
     throw Error('Choose a valid route for this assignment.');
   return { ...job, order: ids };
 }
-export function complete(job: Assignment) {
-  return job.confirmed.length === job.trip.stops.length - 1 && (!job.trip.loop || job.returned);
+// Older snapshots only contain successful handovers and a service allowance.
+export function history(job: Assignment): Attempt[] {
+  return (
+    job.attempts ??
+    job.confirmed.map((stop) => ({ stop, outcome: 'delivered', wait: job.trip.service * 60 }))
+  );
 }
-export function confirmStop(job: Assignment, id: number): Assignment {
-  if (!job.order || complete(job) || id !== (job.order[job.confirmed.length] ?? 0))
+export function needsDepot(job: Assignment) {
+  return job.trip.loop || !!job.attempts?.some((a) => a.outcome === 'failed');
+}
+export function complete(job: Assignment) {
+  return (
+    !!job.order && history(job).length === job.order.length && (!needsDepot(job) || job.returned)
+  );
+}
+export function confirmStop(job: Assignment, id: number, attempt?: Attempt): Assignment {
+  const visits = history(job);
+  if (!job.order || complete(job) || id !== (job.order[visits.length] ?? 0))
     throw Error('Confirm the next stop in the delivery list.');
-  if (!id) return { ...job, returned: true };
-  return { ...job, confirmed: [...job.confirmed, id] };
+  if (!id) return { ...job, returned: true, returnWait: attempt?.wait ?? 0 };
+  const a: Attempt = attempt ?? { stop: id, outcome: 'delivered', wait: 0 };
+  if (
+    a.stop !== id ||
+    (a.outcome === 'retry' && visits.filter((v) => v.stop === id).length >= maxAttempts - 1)
+  )
+    throw Error('This package has reached its attempt limit.');
+  return {
+    ...job,
+    attempts: [...visits, a],
+    order: a.outcome === 'retry' ? [...job.order, id] : job.order,
+    confirmed: a.outcome === 'delivered' ? [...job.confirmed, id] : job.confirmed,
+  };
 }
 export function remainingLoad(job: Assignment) {
+  if (job.returned) return 0;
   return roundKg(
     totalLoad(job.trip.stops) -
       job.confirmed.reduce((sum, id) => sum + job.trip.stops[id].weight_kg!, 0),

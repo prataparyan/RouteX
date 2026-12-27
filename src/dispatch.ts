@@ -42,8 +42,8 @@ export interface Snapshot {
 
 export function pending({ timeline, frame }: Snapshot) {
   return timeline.legs
-    .slice(frame.delivered + Number(frame.serving))
-    .filter((l) => l.stop !== 0)
+    .slice(frame.visited + Number(frame.serving))
+    .filter((l) => l.stop !== 0 && !timeline.attempts.some((a) => a.stop === l.stop))
     .map((l) => ({ stop: timeline.trip.stops[l.stop], eta: l.arrival }));
 }
 
@@ -92,8 +92,13 @@ export async function dispatch(
   const { timeline: t, frame: f, route, scenario: prev, geo } = s;
   if (!f.leg || !f.position || f.repair) throw Error('Wait for the vehicle to be available.');
   const { trip } = t;
-  const locked = f.delivered + Number(f.serving);
+  const locked = f.visited + Number(f.serving);
   const anchor = anchorIndex(t, f);
+  // A reroute may reorder unvisited customers, but never the retry queue.
+  const retries = t.legs
+    .slice(locked)
+    .map((l) => l.stop)
+    .filter((id) => t.attempts.some((a) => a.stop === id));
   let queue = pending(s).map((x) => x.stop);
   let priority = (prev?.priority ?? []).filter((stop) => queue.includes(stop));
   let disruptions = prev?.disruptions ?? [];
@@ -154,7 +159,7 @@ export async function dispatch(
   const pendingStops = [...priority, ...queue.filter((stop) => !priority.includes(stop))];
   const response = await solve({
     stops: [trip.stops[0], ...pendingStops],
-    loop: trip.loop,
+    loop: trip.loop && !retries.length,
     dispatch: {
       origin: t.ids[anchor],
       priority: priority.length,
@@ -164,20 +169,37 @@ export async function dispatch(
   });
   if (!response.rerouted) throw Error('Restart the RouteX server to enable live routing.');
   const head = route.order.slice(0, locked + 1);
-  const stops = [...head.map((i) => trip.stops[i]), ...pendingStops];
-  const snapped = [...head.map((i) => s.result.snapped[i]), ...response.snapped.slice(1)];
+  const unique = [...new Set(head)];
+  const stops = [...unique.map((i) => trip.stops[i]), ...pendingStops];
+  const snapped = [...unique.map((i) => s.result.snapped[i]), ...response.snapped.slice(1)];
   // Reindex stops, retaining their identities even for duplicate names or locations.
   const prefix = route.legs.slice(0, locked);
   const begin = f.serving ? anchor : f.leg.begin;
   const carry = t.ids.slice(begin, anchor + 1);
   const costs = f.leg.costs.slice(0, anchor - begin);
   const carried = costs.reduce((sum, c) => sum + c.meters, 0);
-  function join(tail: Route): Route {
+  async function join(tail: Route): Promise<Route> {
     const legs = [...prefix, ...tail.legs];
     const order = [
-      ...head.map((_, i) => i),
-      ...tail.order.slice(1).map((i) => (i ? i + locked : 0)),
+      ...head.map((id) => unique.indexOf(id)),
+      ...tail.order.slice(1).map((i) => (i ? i + unique.length - 1 : 0)),
     ];
+    if (retries.length) {
+      const origin = tail.legs.at(-1)?.path.at(-1) ?? t.ids[anchor];
+      const retryPlan = await solve({
+        stops: [trip.stops[0], ...retries.map((i) => trip.stops[i])],
+        loop: trip.loop,
+        dispatch: {
+          origin,
+          priority: retries.length,
+          disruptions,
+          background: trip.vehicle?.traffic,
+        },
+      });
+      legs.push(...retryPlan.original.legs);
+      order.push(...retries.map((id) => unique.indexOf(id)));
+      if (trip.loop) order.push(0);
+    }
     const first = legs[locked];
     if (carry.length > 1) {
       if (first) {
@@ -197,10 +219,18 @@ export async function dispatch(
   const result = {
     ...response,
     snapped,
-    original: join(response.original),
-    optimized: join(response.optimized),
+    original: await join(response.original),
+    optimized: await join(response.optimized),
   };
-  const timeline = makeTimeline(result.optimized, geo.points, { ...trip, stops }, holds, cargo);
+  const attempts = t.attempts.map((a) => ({ ...a, stop: unique.indexOf(a.stop) }));
+  const timeline = makeTimeline(
+    result.optimized,
+    geo.points,
+    { ...trip, stops },
+    holds,
+    cargo,
+    attempts,
+  );
   const arrival = (plan: Timeline) =>
     plan.legs.find((l) => plan.trip.stops[l.stop] === customer)?.arrival;
   const change: Change = {

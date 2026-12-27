@@ -20,3 +20,12 @@ export function duration(seconds: number) {
     's'
   );
 }
+
+export function clock(seconds: number) {
+  const t = Math.max(0, Math.floor(seconds));
+  return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map(pad).join(':');
+}
+export function arrivalClock(startMinutes: number, elapsed: number) {
+  const time = startMinutes * 60 + elapsed;
+  return clock(time % 86400) + (time >= 86400 ? ' +' + Math.floor(time / 86400) + 'd' : '');
+}

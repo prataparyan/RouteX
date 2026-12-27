@@ -1,5 +1,6 @@
 import { meters, type EdgeCost, type Point, type Route, type RouteMode } from '../shared.ts';
 import { drivingSpeed, mileage, totalLoad, roundKg } from './manifest.ts';
+import type { Attempt } from './attempts.ts';
 import type { Trip } from './utils.ts';
 
 export const rates = [1, 10, 30, 60, 120] as const;
@@ -27,6 +28,8 @@ export function makeTimeline(
   trip: Trip,
   holds: Hold[] = [],
   cargo: Cargo = { initial: totalLoad(trip.stops), pickups: [] },
+  attempts: Attempt[] = [],
+  returnWait = 0,
 ) {
   const ids: number[] = [];
   const path: Point[] = [];
@@ -34,7 +37,8 @@ export function makeTimeline(
     weights: number[] = [];
   let distance = 0,
     weight = 0,
-    drops = 0;
+    delivered = 0,
+    stopped = 0;
   const fuel: FuelSegment[] = [];
   const speed = drivingSpeed(trip);
   let liters = 0,
@@ -49,7 +53,7 @@ export function makeTimeline(
     liters += (end - distance) / 1000 / efficiency;
     distance = end;
   }
-  const secondsAtStop = () => (weight * 3.6) / speed + drops * trip.service * 60;
+  const secondsAtStop = () => (weight * 3.6) / speed + stopped;
   const clock = (raw: number) => holds.reduce((t, h) => t + (h.at < raw ? h.duration : 0), raw);
   const legs = route.legs.map((leg, i) => {
     const stop = route.order[i + 1];
@@ -79,8 +83,12 @@ export function makeTimeline(
     }
     const rawArrival = secondsAtStop();
     const unloadedBefore = unloaded;
-    if (stop !== 0) {
-      drops++;
+    const deliveredBefore = delivered;
+    const stoppedBefore = stopped;
+    const visit = attempts[i];
+    stopped += stop ? (visit?.wait ?? trip.service * 60) : returnWait;
+    if (stop && (!visit || visit.outcome === 'delivered')) {
+      delivered++;
       const parcel = trip.stops[stop]?.weight_kg ?? 0;
       unloaded = roundKg(unloaded + parcel);
       onBoard = roundKg(onBoard - parcel);
@@ -89,6 +97,8 @@ export function makeTimeline(
     return {
       stop,
       unloadedBefore,
+      deliveredBefore,
+      stoppedBefore,
       distance,
       begin,
       end: path.length - 1,
@@ -100,6 +110,7 @@ export function makeTimeline(
     };
   });
   const seconds = clock(secondsAtStop());
+  const packages = [...new Set(route.order.filter(Boolean))];
   if (!trip.vehicle) liters = route.meters / 1000 / trip.efficiency;
   return {
     path,
@@ -107,7 +118,11 @@ export function makeTimeline(
     offsets,
     weights,
     legs,
-    drops,
+    packages,
+    drops: packages.length,
+    attempts,
+    returnWait,
+    delivered,
     trip,
     holds,
     cargo,
@@ -157,7 +172,9 @@ function locate({ path, offsets, weights }: Timeline, weight: number) {
   };
 }
 
-export function sample(timeline: Timeline, time: number) {
+// During a handover, the stop index is authoritative. Time alone cannot
+// distinguish two parcels at the same address with zero service duration.
+export function sample(timeline: Timeline, time: number, pendingIndex?: number) {
   const { legs, trip, drops, seconds } = timeline;
   const elapsed = Math.min(seconds, Math.max(0, time));
   let raw = elapsed,
@@ -171,15 +188,16 @@ export function sample(timeline: Timeline, time: number) {
     }
     raw -= hold.duration;
   }
-  const index = elapsed >= seconds ? -1 : legs.findIndex((leg) => leg.rawDeparture > raw);
+  const index =
+    pendingIndex ?? (elapsed >= seconds ? -1 : legs.findIndex((leg) => leg.rawDeparture > raw));
   const leg = index < 0 ? undefined : legs[index];
-  const delivered = leg ? Math.min(index, drops) : drops;
-  const serving = !!leg && raw >= leg.rawArrival;
+  const delivered = leg?.deliveredBefore ?? timeline.delivered;
+  const serving = !!leg && elapsed >= leg.arrival;
   const weight = !leg
     ? Infinity
     : serving
       ? timeline.weights[leg.end]
-      : (Math.max(0, raw - delivered * trip.service * 60) * timeline.speed) / 3.6;
+      : (Math.max(0, raw - leg.stoppedBefore) * timeline.speed) / 3.6;
   const position = timeline.path.length ? locate(timeline, weight) : null;
   const distance = !leg
     ? timeline.distance
@@ -207,6 +225,7 @@ export function sample(timeline: Timeline, time: number) {
   const efficiency = leg && !serving && segment ? segment.efficiency : mileage(trip, load);
   return {
     elapsed,
+    visited: leg ? index : legs.length,
     load,
     efficiency,
     raw,
@@ -217,7 +236,7 @@ export function sample(timeline: Timeline, time: number) {
     cost: liters * trip.price,
     leg,
     serving,
-    progress: seconds ? elapsed / seconds : 1,
+    progress: seconds ? elapsed / seconds : leg ? delivered / Math.max(1, drops) : 1,
     position,
   };
 }
@@ -225,7 +244,10 @@ export type Frame = ReturnType<typeof sample>;
 
 export interface Player {
   mode: RouteMode;
-  phase: 'ready' | 'playing' | 'paused' | 'finished';
+  phase: 'ready' | 'playing' | 'paused' | 'waiting' | 'finished';
+  visited: number;
+  arrivedAt?: number;
+  batchId?: string;
   auto: boolean;
   rate: Rate;
   elapsed: number;
@@ -234,6 +256,8 @@ export interface Player {
 export const initialPlayer: Player = {
   mode: 'optimized',
   phase: 'ready',
+  visited: 0,
+  arrivedAt: undefined,
   auto: false,
   rate: 30,
   elapsed: 0,
@@ -244,10 +268,16 @@ export function play(state: Player, mode: RouteMode, auto = false): Player {
   return {
     ...state,
     mode,
+    batchId: undefined,
+    visited: 0,
+    arrivedAt: undefined,
     auto,
     elapsed: 0,
     phase: 'playing',
-    finished: auto ? {} : { ...state.finished, [mode]: false },
+    finished:
+      auto || (state.finished.original && state.finished.optimized)
+        ? {}
+        : { ...state.finished, [mode]: false },
   };
 }
 export function advance(state: Player, realSeconds: number, duration: number): Player {
@@ -259,4 +289,92 @@ export function advance(state: Player, realSeconds: number, duration: number): P
     return { ...state, finished, mode: 'optimized', elapsed: 0 };
   }
   return { ...state, elapsed: duration, phase: 'finished', finished, auto: false };
+}
+
+// Auto Compare is an unattended benchmark. Every other run stops at the
+// first outstanding handover, even if the next animation frame arrives late.
+export function advanceRoute(
+  state: Player,
+  dt: number,
+  timeline: Timeline,
+  now = Date.now(),
+): Player {
+  if (state.phase !== 'playing') return state;
+  const leg = timeline.legs[state.visited];
+  if (
+    !state.auto &&
+    leg &&
+    (leg.stop ||
+      state.batchId ||
+      (timeline.trip.loop && timeline.attempts.some((a) => a.outcome === 'failed')))
+  ) {
+    const elapsed = state.elapsed + Math.max(0, dt) * state.rate;
+    if (elapsed >= leg.arrival)
+      return { ...state, elapsed: leg.arrival, phase: 'waiting', arrivedAt: now };
+    return { ...state, elapsed };
+  }
+  return advance(state, dt, timeline.seconds);
+}
+
+// Playback speed applies only on the road. A wall-clock anchor survives a
+// hidden tab or refresh, and leaves the road position and fuel unchanged.
+export function waitingSeconds(player: Player, now = Date.now()) {
+  return player.phase === 'waiting' && player.arrivedAt !== undefined
+    ? Math.max(0, (now - player.arrivedAt) / 1000)
+    : 0;
+}
+export function playbackFrame(timeline: Timeline, state: Player, now = Date.now()) {
+  const pending = state.auto || state.phase === 'finished' ? undefined : state.visited;
+  const frame = sample(timeline, state.elapsed, pending);
+  frame.elapsed += waitingSeconds(state, now);
+  return frame;
+}
+
+export function confirmPreview(state: Player, timeline: Timeline): Player {
+  if (state.batchId || state.phase !== 'waiting') return state;
+  const visited = state.visited + 1;
+  const elapsed = timeline.legs[state.visited].departure;
+  return advanceRoute(
+    { ...state, visited, elapsed, arrivedAt: undefined, phase: 'playing' },
+    0,
+    timeline,
+  );
+}
+
+export type RunCheckpoint = Pick<Player, 'visited' | 'elapsed' | 'rate' | 'phase' | 'arrivedAt'>;
+export function deliveryPlayer(
+  timeline: Timeline,
+  batchId: string,
+  visited: number,
+  returned: boolean,
+  rate: Rate,
+  saved?: RunCheckpoint,
+): Player {
+  const finished = returned || visited === timeline.legs.length;
+  const start = timeline.legs[visited - 1]?.departure ?? 0;
+  const resume = saved?.visited === visited && Number.isFinite(saved.elapsed);
+  const player: Player = {
+    ...initialPlayer,
+    batchId,
+    visited,
+    rate: resume && rates.includes(saved.rate) ? saved.rate : rate,
+    elapsed: finished
+      ? timeline.seconds
+      : resume && saved.phase === 'waiting'
+        ? timeline.legs[visited].arrival
+        : resume
+          ? Math.max(start, saved.elapsed)
+          : start,
+    phase: finished ? 'finished' : 'playing',
+  };
+  const current = advanceRoute(player, 0, timeline);
+  if (current.phase === 'playing' && resume && saved.phase === 'paused') current.phase = 'paused';
+  if (
+    current.phase === 'waiting' &&
+    resume &&
+    saved.phase === 'waiting' &&
+    Number.isFinite(saved.arrivedAt)
+  )
+    current.arrivedAt = saved.arrivedAt;
+  return current;
 }

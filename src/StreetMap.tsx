@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import type { Disruption, Point, RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
 import 'leaflet/dist/leaflet.css';
+import { stopStatus } from './attempts.ts';
 import type { Frame, Timeline } from './simulation.ts';
 import { Crosshair, Plus, Minus } from 'lucide-react';
 
@@ -142,6 +143,7 @@ export default function StreetMap({
     angle: number;
   } | null>(null);
   const delivered = frame?.delivered ?? 0;
+  const visited = frame?.visited ?? 0;
   const active = !!frame;
   useEffect(() => {
     if (!adding) return;
@@ -152,7 +154,7 @@ export default function StreetMap({
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [adding]);
-  const finished = frame?.progress === 1;
+  const finished = !!frame && !frame.leg;
   actions.current = { add, select, adding };
   useEffect(() => {
     if (!div.current) return;
@@ -220,7 +222,7 @@ export default function StreetMap({
     motion.current = { van, remainder, flow, segment, vertex: -1, angle: 0 };
     pins.current = [];
     for (const [position, i] of route.order.entries()) {
-      if (position && i === 0) continue;
+      if (position && (i === 0 || route.order.lastIndexOf(i) !== position)) continue;
       const title = stops[i].name + (i && statuses ? ' · ' + statuses[i] : '');
       const tip = document.createElement('span');
       tip.textContent = title;
@@ -311,19 +313,30 @@ export default function StreetMap({
   }, [frame, timeline, dark, compact, finished]);
   useEffect(() => {
     for (const { marker, position, i } of pins.current) {
-      marker.setIcon(pin(position, hot === i));
+      marker.setIcon(pin(timeline ? timeline.packages.indexOf(i) + 1 : position, hot === i));
       marker.setZIndexOffset(hot === i ? 1000 : 0);
       const pinEl = marker.getElement()?.firstElementChild;
-      if (i && statuses) pinEl?.setAttribute('data-state', statuses[i]);
-      pinEl?.classList.toggle('done', !!i && position <= delivered);
-      pinEl?.classList.toggle('rush', position > delivered && !!priority?.includes(stops[i]));
-      pinEl?.classList.toggle('nextPin', !!i && active && position === delivered + 1);
+      const state =
+        statuses?.[i] ??
+        (timeline?.attempts.length
+          ? stopStatus(timeline.attempts, i, finished)
+          : position <= delivered
+            ? 'Delivered'
+            : 'Pending');
+      if (i) pinEl?.setAttribute('data-state', state);
+      pinEl?.classList.toggle('done', !!i && state === 'Delivered');
+      pinEl?.classList.toggle(
+        'rush',
+        position > visited && state === 'Pending' && !!priority?.includes(stops[i]),
+      );
+      pinEl?.classList.toggle('nextPin', !!i && active && position === visited + 1);
     }
   }, [
     hot,
     result,
     mode,
     delivered,
+    visited,
     active,
     finished,
     dark,

@@ -1,5 +1,13 @@
 import { meters, type Stop } from '../shared.ts';
-import { complete, roundKg, totalLoad, type Vehicle, type Assignment } from './manifest.ts';
+import { stopStatus, type Outcome } from './attempts.ts';
+import {
+  history,
+  complete,
+  roundKg,
+  totalLoad,
+  type Vehicle,
+  type Assignment,
+} from './manifest.ts';
 import type { Trip } from './utils.ts';
 
 export interface Rider {
@@ -28,12 +36,21 @@ export type Command =
   | { action: 'publish'; previous: string | null; trip: Trip }
   | { action: 'accept'; pool: string; ids: number[]; rider: Rider }
   | { action: 'release' | 'start'; batch: string }
-  | { action: 'confirm'; batch: string; stop: number };
+  | {
+      action: 'confirm';
+      batch: string;
+      stop: number;
+      visit: number;
+      outcome: Outcome | 'returned';
+      wait: number;
+      reason?: string;
+    };
 
 export function packageStatus(pool: Pool, id: number) {
   const batch = pool.batches.find((b) => b.ids.includes(id));
   if (!batch) return 'Available';
-  if (batch.confirmed.includes(batch.ids.indexOf(id) + 1)) return 'Delivered';
+  const state = stopStatus(history(batch), batch.ids.indexOf(id) + 1, batch.returned);
+  if (state !== 'Pending') return state;
   return batch.order ? 'On route' : 'Reserved';
 }
 export function available(pool: Pool) {
@@ -106,11 +123,16 @@ export function poolTotals(pool: Pool) {
   const ids = available(pool);
   const total = pool.trip.stops.length - 1;
   const delivered = pool.batches.reduce((n, b) => n + b.confirmed.length, 0);
+  const returned = pool.batches.reduce(
+    (n, b) => n + (b.returned ? b.ids.length - b.confirmed.length : 0),
+    0,
+  );
   return {
+    returned,
     available: ids.length,
     delivered,
     total,
-    claimed: total - ids.length - delivered,
+    claimed: total - ids.length - delivered - returned,
     weight: totalLoad([pool.trip.stops[0], ...ids.map((i) => pool.trip.stops[i])]),
   };
 }
