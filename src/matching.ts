@@ -36,6 +36,7 @@ export type Command =
   | { action: 'publish'; previous: string | null; trip: Trip }
   | { action: 'accept'; pool: string; ids: number[]; rider: Rider }
   | { action: 'release' | 'start'; batch: string }
+  | { action: 'beginRound'; batch: string; visit: number }
   | {
       action: 'confirm';
       batch: string;

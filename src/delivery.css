@@ -779,3 +779,137 @@ main
   .number {
   color: white;
 }
+
+.roundReview,
+.roundReport {
+  font-variant-numeric: tabular-nums;
+}
+.roundClock,
+.roundImpact,
+.roundReport header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.roundClock {
+  margin: 16px 0;
+  font-weight: 550;
+  color: var(--muted);
+}
+.roundClock strong {
+  margin-left: auto;
+  font-size: 17px;
+}
+.roundReview table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: right;
+  font-size: 13px;
+}
+.roundReview table :is(td, th) {
+  padding: 6px 0;
+}
+.roundReview table th:first-child {
+  text-align: left;
+}
+.roundReview thead th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  border-bottom: 1px solid var(--line);
+}
+.roundReview tbody tr:last-child {
+  color: var(--accent);
+  font-weight: 700;
+}
+.roundImpact {
+  border-radius: 10px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  background: var(--mint);
+  color: var(--green);
+  margin: 6px 0 18px;
+  padding: 11px;
+  font-size: 12px;
+}
+.roundRoute {
+  list-style: none;
+  padding: 0 4px 0 0;
+  margin: 8px 0 10px;
+  max-height: clamp(96px, 22vh, 205px);
+  overflow-y: auto;
+}
+.roundRoute li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+}
+.roundRoute li span {
+  display: block;
+  width: 40px;
+  flex-shrink: 0;
+  text-align: center;
+  background: var(--pale);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 4px 0;
+  font-size: 11px;
+}
+.roundRoute li:first-child span {
+  background: var(--soft);
+  color: var(--muted);
+}
+.roundReview button {
+  margin-top: 16px;
+  min-height: 44px;
+  width: 100%;
+}
+.roundReport {
+  margin-bottom: 20px;
+}
+.roundReport > div {
+  border-radius: 10px;
+  background: var(--soft);
+  margin: 8px 0;
+  padding: 11px 13px;
+  font-size: 13px;
+}
+.roundReport header {
+  margin: 0 0 4px;
+  justify-content: space-between;
+}
+.roundReport header span {
+  color: var(--green);
+  font-weight: 600;
+}
+.roundReport small {
+  display: block;
+  margin-top: 4px;
+}
+@media (max-width: 480px) {
+  .dialog:has(.roundReview) {
+    padding: 16px;
+  }
+  .dialog:has(.roundReview) h2 {
+    font-size: 18px;
+  }
+  .roundReview .parcelDetails {
+    gap: 9px;
+  }
+  .roundReview .parcelDetails h3 {
+    font-size: 15px;
+  }
+  .roundReview .parcelDetails svg {
+    width: 21px;
+  }
+  .roundReview table {
+    font-size: 12px;
+  }
+  .roundReview .roundImpact {
+    gap: 3px;
+  }
+}

@@ -1,5 +1,6 @@
 import { meters, type EdgeCost, type Point, type Route, type RouteMode } from '../shared.ts';
 import { drivingSpeed, mileage, totalLoad, roundKg } from './manifest.ts';
+import { pendingRound, type RetryRound } from './rounds.ts';
 import type { Attempt } from './attempts.ts';
 import type { Trip } from './utils.ts';
 
@@ -30,6 +31,7 @@ export function makeTimeline(
   cargo: Cargo = { initial: totalLoad(trip.stops), pickups: [] },
   attempts: Attempt[] = [],
   returnWait = 0,
+  rounds: RetryRound[] = [],
 ) {
   const ids: number[] = [];
   const path: Point[] = [];
@@ -57,6 +59,9 @@ export function makeTimeline(
   const clock = (raw: number) => holds.reduce((t, h) => t + (h.at < raw ? h.duration : 0), raw);
   const legs = route.legs.map((leg, i) => {
     const stop = route.order[i + 1];
+    // Round review is stationary time, separate from customer handovers.
+    const round = rounds.find((r) => r.from === i);
+    stopped += round?.wait ?? 0;
     const begin = Math.max(0, path.length - 1);
     const costs = leg.costs ?? baseCosts(leg, points);
     if (!path.length) {
@@ -96,6 +101,7 @@ export function makeTimeline(
     const rawDeparture = secondsAtStop();
     return {
       stop,
+      liters,
       unloadedBefore,
       deliveredBefore,
       stoppedBefore,
@@ -121,6 +127,7 @@ export function makeTimeline(
     packages,
     drops: packages.length,
     attempts,
+    rounds,
     returnWait,
     delivered,
     trip,
@@ -244,7 +251,7 @@ export type Frame = ReturnType<typeof sample>;
 
 export interface Player {
   mode: RouteMode;
-  phase: 'ready' | 'playing' | 'paused' | 'waiting' | 'finished';
+  phase: 'ready' | 'playing' | 'paused' | 'waiting' | 'round' | 'finished';
   visited: number;
   arrivedAt?: number;
   batchId?: string;
@@ -300,6 +307,15 @@ export function advanceRoute(
   now = Date.now(),
 ): Player {
   if (state.phase !== 'playing') return state;
+  const review = pendingRound(timeline.rounds);
+  if (review && review.from === state.visited) {
+    return {
+      ...state,
+      phase: 'round',
+      arrivedAt: review.readyAt,
+      elapsed: review.split?.elapsed ?? timeline.legs[state.visited - 1].departure,
+    };
+  }
   const leg = timeline.legs[state.visited];
   if (
     !state.auto &&
@@ -319,7 +335,7 @@ export function advanceRoute(
 // Playback speed applies only on the road. A wall-clock anchor survives a
 // hidden tab or refresh, and leaves the road position and fuel unchanged.
 export function waitingSeconds(player: Player, now = Date.now()) {
-  return player.phase === 'waiting' && player.arrivedAt !== undefined
+  return (player.phase === 'waiting' || player.phase === 'round') && player.arrivedAt !== undefined
     ? Math.max(0, (now - player.arrivedAt) / 1000)
     : 0;
 }
@@ -351,13 +367,16 @@ export function deliveryPlayer(
   saved?: RunCheckpoint,
 ): Player {
   const finished = returned || visited === timeline.legs.length;
-  const start = timeline.legs[visited - 1]?.departure ?? 0;
-  const resume = saved?.visited === visited && Number.isFinite(saved.elapsed);
+  const round = timeline.rounds.find((r) => r.from === visited);
+  const start =
+    (round?.split?.elapsed ?? timeline.legs[visited - 1]?.departure ?? 0) + (round?.wait ?? 0);
+  const resume =
+    saved?.phase !== 'round' && saved?.visited === visited && Number.isFinite(saved.elapsed);
   const player: Player = {
     ...initialPlayer,
     batchId,
     visited,
-    rate: resume && rates.includes(saved.rate) ? saved.rate : rate,
+    rate: saved?.visited === visited && rates.includes(saved.rate) ? saved.rate : rate,
     elapsed: finished
       ? timeline.seconds
       : resume && saved.phase === 'waiting'
@@ -377,4 +396,29 @@ export function deliveryPlayer(
   )
     current.arrivedAt = saved.arrivedAt;
   return current;
+}
+
+// Round boundaries are cumulative odometer readings, so earlier fuel costs
+// are never repriced using a later, lighter vehicle load.
+export function roundBreakdown(t: Timeline) {
+  const boundaries = t.rounds.map((r) => {
+    const leg = t.legs[r.from - 1];
+    return r.split ?? { elapsed: leg.departure, distance: leg.distance, liters: leg.liters };
+  });
+  const totals = [
+    { elapsed: 0, distance: 0, liters: 0 },
+    ...boundaries,
+    { elapsed: t.seconds, distance: t.distance, liters: t.liters },
+  ];
+  return [0, ...t.rounds.map((r) => r.from)].map((from, i) => {
+    const visits = t.attempts.slice(from, t.rounds[i]?.from);
+    return {
+      attempts: visits.length,
+      delivered: visits.filter((v) => v.outcome === 'delivered').length,
+      distance: totals[i + 1].distance - totals[i].distance,
+      seconds: totals[i + 1].elapsed - totals[i].elapsed,
+      liters: totals[i + 1].liters - totals[i].liters,
+      plan: t.rounds[i - 1] as RetryRound | undefined,
+    };
+  });
 }

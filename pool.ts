@@ -23,6 +23,8 @@ import {
   type PoolView,
   type Rider,
 } from './src/matching.ts';
+import { snap } from './network.ts';
+import { roundComplete, pendingRound, planRound, startRound } from './src/rounds.ts';
 import { appendVisit, maxAttempts, reasons } from './src/attempts.ts';
 import type { Trip } from './src/utils.ts';
 
@@ -107,6 +109,8 @@ async function recordVisit(
   input: Record<string, unknown>,
   compute: (input: unknown) => Promise<RouteResult>,
 ) {
+  const rounds = b.rounds ?? [];
+  conflict(!pendingRound(rounds), 'Start the reattempt round before recording another visit.');
   const visits = history(b);
   const id = b.order?.[visits.length] ?? 0;
   // Accept older success-only clients until the first retry or failure.
@@ -150,7 +154,27 @@ async function recordVisit(
     reason,
   });
   const loop = needsDepot(next);
-  if (outcome === 'retry' || (loop && !needsDepot(b))) {
+  const order = next.order!;
+  const from = next.attempts!.length;
+  if (roundComplete(order, next.attempts!, rounds)) {
+    const plan = await planRound(
+      { ...b.trip, loop },
+      order.slice(from),
+      from,
+      snap(b.trip.stops[id]).node,
+      id,
+      compute,
+    );
+    next.order = [...order.slice(0, from), ...plan.order];
+    // Only persist new road paths. The initial solution and every driven
+    // retry leg stay intact. This also replaces any provisional depot leg.
+    const driven = from - (b.trip.stops.length - 1);
+    next.tail = [
+      ...(b.tail ?? []).slice(0, driven),
+      ...plan.legs.map(({ meters, path }) => ({ meters, path })),
+    ];
+    next.rounds = [...rounds, plan.round];
+  } else if (outcome === 'retry' || (loop && !needsDepot(b))) {
     const legs = await appendVisit(
       { ...b.trip, loop },
       b.order.at(-1)!,
@@ -257,6 +281,13 @@ export function poolApi(
           } else if (input.action === 'start' && order) {
             conflict(!b.order, 'This batch is already on the road.');
             Object.assign(b, startDelivery(b, order));
+          } else if (input.action === 'beginRound') {
+            const rounds = b.rounds ?? [];
+            conflict(
+              pendingRound(rounds)?.from === input.visit && history(b).length === input.visit,
+              'This reattempt round has already started or changed.',
+            );
+            b.rounds = startRound(rounds);
           } else if (visit) {
             // The solver may have yielded to another request for this same rider.
             conflict(

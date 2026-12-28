@@ -1,3 +1,4 @@
+import { RoundReport } from './RoundReview.tsx';
 import { useState } from 'react';
 import { Check, RotateCcw, Package, PackageX, Warehouse, Clock3, ChevronRight } from 'lucide-react';
 import type { Stop } from '../shared.ts';
@@ -31,6 +32,7 @@ export function HandOver({
   const attempt = attempts.filter((a) => a.stop === stop).length + 1;
   const failed = attempts.filter((a) => a.outcome === 'failed');
   const queue = stats(attempts, drops);
+  const final = attempt === maxAttempts || timeline.rounds.length >= maxAttempts - 1;
   const rank = timeline.packages.indexOf(stop) + 1;
   return (
     <div className="handoverForm">
@@ -118,7 +120,7 @@ export function HandOver({
               <Check />
               Delivered
             </button>
-            {attempt < maxAttempts && (
+            {!final && (
               <button disabled={busy} className="retryAction" onClick={() => save('retry')}>
                 <RotateCcw />
                 Reattempt later
@@ -130,11 +132,11 @@ export function HandOver({
             </button>
           </div>
           <small className="queueHelp">
-            {attempt === maxAttempts
+            {final
               ? 'Final attempt. Return any undelivered package to the warehouse.'
               : queue.pending + queue.queued === 1
-                ? 'Last package. A reattempt keeps you here for the next attempt.'
-                : 'Reattempts go to the end of the queue in the order you select them.'}
+                ? 'Last package. You can start the next round when the customer is ready.'
+                : 'RouteX will optimize the retry route after this round.'}
           </small>
         </>
       )}
@@ -180,9 +182,11 @@ export function AttemptHistory({
                 <strong>
                   {i + 1}.{' '}
                   {
-                    { delivered: 'Delivered', retry: 'Reattempt queued', failed: 'Not delivered' }[
-                      v.outcome
-                    ]
+                    {
+                      delivered: 'Delivered',
+                      retry: 'Reattempt requested',
+                      failed: 'Not delivered',
+                    }[v.outcome]
                   }
                 </strong>
                 {v.reason && <div>{v.reason}</div>}
@@ -235,6 +239,7 @@ export function QueueCounts({
 export function TripReport({ timeline, preview }: { timeline: Timeline; preview: boolean }) {
   const { attempts, drops, seconds, returnWait } = timeline;
   const { delivered, first, failed, wait } = stats(attempts, drops);
+  const planning = timeline.rounds.reduce((s, r) => s + (r.wait ?? 0), 0);
   const repair = timeline.holds.reduce((total, h) => total + h.duration, 0);
   const rows = [
     ['Delivered', delivered + ' / ' + drops],
@@ -242,8 +247,9 @@ export function TripReport({ timeline, preview }: { timeline: Timeline; preview:
     ['After reattempt', delivered - first],
     ['Returned to warehouse', failed],
     ['Total attempts', attempts.length],
-    ['Driving time', clock(seconds - wait - repair - returnWait)],
+    ['Driving time', clock(seconds - wait - repair - returnWait - planning)],
     ['Customer waiting', clock(wait)],
+    ...(timeline.rounds.length ? [['Route review', clock(planning)]] : []),
     ...(repair ? [['Repairs', clock(repair)]] : []),
     ...(returnWait >= 1 ? [['Depot handover', clock(returnWait)]] : []),
     ['Total trip time', clock(seconds)],
@@ -271,6 +277,7 @@ export function TripReport({ timeline, preview }: { timeline: Timeline; preview:
           </div>
         ))}
       </dl>
+      {!!timeline.rounds.length && <RoundReport timeline={timeline} />}
       <h3>Attempt history</h3>
       <AttemptHistory
         attempts={attempts}

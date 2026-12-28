@@ -77,6 +77,8 @@ export interface Dispatch {
   // Finish the current edge, then start planning from this junction.
   origin: number;
   priority: number;
+  // Exclude one delivery as the very first visit, keeping the FIFO baseline unchanged.
+  avoidFirst?: number;
   disruptions: Disruption[];
   background?: keyof typeof traffic;
 }

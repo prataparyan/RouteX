@@ -7,6 +7,7 @@ import type {
   Stop,
   StreetData,
 } from '../shared.ts';
+import { planRound, roundComplete } from './rounds.ts';
 import { makeTimeline, type Timeline, type Frame } from './simulation.ts';
 
 import { capacityError, validWeight, roundKg } from './manifest.ts';
@@ -94,7 +95,7 @@ export async function dispatch(
   const { trip } = t;
   const locked = f.visited + Number(f.serving);
   const anchor = anchorIndex(t, f);
-  // A reroute may reorder unvisited customers, but never the retry queue.
+  // Keep the current retry plan separate from newly added first visits.
   const retries = t.legs
     .slice(locked)
     .map((l) => l.stop)
@@ -178,13 +179,42 @@ export async function dispatch(
   const carry = t.ids.slice(begin, anchor + 1);
   const costs = f.leg.costs.slice(0, anchor - begin);
   const carried = costs.reduce((sum, c) => sum + c.meters, 0);
+  // If a cancellation removes the last unvisited address, start the next
+  // pass here. Keep the rest of the current edge before the first turn.
+  const transition =
+    event.kind === 'cancel' &&
+    !queue.length &&
+    roundComplete([...head.slice(1), ...retries], t.attempts, t.rounds)
+      ? await planRound(trip, retries, locked, t.ids[anchor], undefined, solve, disruptions)
+      : undefined;
+  const rounds = [...t.rounds];
+  if (transition) {
+    const extra = Math.max(0, t.offsets[anchor] - f.distance);
+    const seconds = extra
+      ? ((t.weights[anchor] - t.weights[f.position.vertex]) * (1 - f.position.ratio) * 3.6) /
+        t.speed
+      : 0;
+    const r = transition.round;
+    rounds.push({
+      ...r,
+      meters: r.meters + extra,
+      fifoMeters: r.fifoMeters + extra,
+      seconds: r.seconds + seconds,
+      fifoSeconds: r.fifoSeconds + seconds,
+      split: { elapsed: f.elapsed, distance: f.distance, liters: f.liters },
+    });
+  }
   async function join(tail: Route): Promise<Route> {
     const legs = [...prefix, ...tail.legs];
     const order = [
       ...head.map((id) => unique.indexOf(id)),
       ...tail.order.slice(1).map((i) => (i ? i + unique.length - 1 : 0)),
     ];
-    if (retries.length) {
+    if (transition) {
+      legs.push(...transition.legs);
+      order.push(...transition.order.map((id) => unique.indexOf(id)));
+      if (trip.loop) order.push(0);
+    } else if (retries.length) {
       const origin = tail.legs.at(-1)?.path.at(-1) ?? t.ids[anchor];
       const retryPlan = await solve({
         stops: [trip.stops[0], ...retries.map((i) => trip.stops[i])],
@@ -230,6 +260,8 @@ export async function dispatch(
     holds,
     cargo,
     attempts,
+    0,
+    rounds,
   );
   const arrival = (plan: Timeline) =>
     plan.legs.find((l) => plan.trip.stops[l.stop] === customer)?.arrival;

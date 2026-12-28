@@ -3,6 +3,7 @@ import type { Route, RouteMode, RouteResult, StreetData } from '../shared.ts';
 import type { Scenario } from './dispatch.ts';
 import { history, needsDepot } from './manifest.ts';
 import { appendVisit, extendRoute, type Outcome, type Attempt } from './attempts.ts';
+import { pendingRound, planRound, startRound, roundComplete } from './rounds.ts';
 import { request } from './utils.ts';
 import type { Trip } from './utils.ts';
 import type { Batch } from './matching.ts';
@@ -68,6 +69,7 @@ export function usePlayback(
       undefined,
       history(active),
       active.returnWait,
+      active.rounds,
     );
     return { route, timeline };
   }, [result, active, geo, trip]);
@@ -80,8 +82,13 @@ export function usePlayback(
   const runId = active?.id;
   const recorded = active?.attempts?.length ?? active?.confirmed.length ?? 0;
   const returned = !!active?.returned;
+  const reviewing = !!pendingRound(active?.rounds ?? []);
   const inSync =
-    runId === batchId && (!active || (visited === recorded && (!returned || phase === 'finished')));
+    runId === batchId &&
+    (!active ||
+      ((phase === 'round') === reviewing &&
+        visited === recorded &&
+        (!returned || phase === 'finished')));
   // Only the server can advance a real batch. A refresh, a second tab or a
   // failed request must never acknowledge a package based on the clock.
   useEffect(() => {
@@ -91,12 +98,13 @@ export function usePlayback(
       if (
         old.batchId === runId &&
         old.visited === recorded &&
+        (old.phase === 'round') === reviewing &&
         (!returned || old.phase === 'finished')
       )
         return old;
       return deliveryPlayer(live.timeline, runId, recorded, returned, old.rate, saved);
     });
-  }, [runId, recorded, returned, live, batchId]);
+  }, [runId, recorded, returned, live, batchId, reviewing]);
   const second = Math.floor(elapsed);
   useEffect(() => {
     if (!batchId || !inSync) return;
@@ -128,6 +136,7 @@ export function usePlayback(
           completed,
           route: preview?.route,
           attempts: t?.attempts,
+          rounds: t?.rounds,
           loop: t?.trip.loop,
           scenario: scenario && {
             result: scenario.result,
@@ -164,7 +173,7 @@ export function usePlayback(
   }, [previewKey, savePreview, phase, mode, rate, visited, second, arrivedAt, batchId]);
   const [, tickClock] = useState(0);
   useEffect(() => {
-    if (phase !== 'waiting') return;
+    if (phase !== 'waiting' && phase !== 'round') return;
     const timer = setInterval(() => tickClock((n) => n + 1), 250);
     return () => clearInterval(timer);
   }, [phase]);
@@ -224,6 +233,8 @@ export function usePlayback(
               event?.holds,
               event?.cargo,
               saved.attempts,
+              0,
+              saved.rounds,
             );
           const resume = JSON.parse(value);
           if (resume.visited && restored?.attempts.length !== resume.visited)
@@ -269,7 +280,36 @@ export function usePlayback(
     timeline,
     frame,
     running,
-    waiting: !!frame && phase === 'waiting',
+    waiting: !!frame && (phase === 'waiting' || phase === 'round'),
+    review: phase === 'round' && timeline ? pendingRound(timeline.rounds) : undefined,
+    startPreviewRound: () => {
+      if (!timeline || active || !currentResult || phase !== 'round') return;
+      const rounds = startRound(timeline.rounds);
+      const route = currentResult[mode];
+      const next = makeTimeline(
+        route,
+        geo.points,
+        timeline.trip,
+        timeline.holds,
+        timeline.cargo,
+        timeline.attempts,
+        0,
+        rounds,
+      );
+      setPreview({ route, timeline: next });
+      set(
+        advanceRoute(
+          {
+            ...player,
+            elapsed: player.elapsed + rounds.at(-1)!.wait!,
+            phase: 'playing',
+            arrivedAt: undefined,
+          },
+          0,
+          next,
+        ),
+      );
+    },
     confirmPreview: async (outcome: Outcome | 'returned', reason?: string) => {
       if (!timeline || !frame?.leg || active || !currentResult || phase !== 'waiting') return;
       const stop = frame.leg.stop;
@@ -281,10 +321,30 @@ export function usePlayback(
       const loop = timeline.trip.loop || outcome === 'failed';
       const trip = { ...timeline.trip, loop };
       let route = currentResult[mode];
-      if (outcome === 'retry' || loop !== timeline.trip.loop) {
-        const order = route.order.filter(Boolean);
-        const last = order.at(-1)!;
-        const retry = outcome === 'retry' ? stop : undefined;
+      const order = route.order.filter(Boolean);
+      const last = order.at(-1)!;
+      const retry = outcome === 'retry' ? stop : undefined;
+      if (retry) order.push(retry);
+      let rounds = timeline.rounds;
+      if (stop && roundComplete(order, attempts, rounds)) {
+        const from = attempts.length;
+        const plan = await planRound(
+          trip,
+          order.slice(from),
+          from,
+          currentResult.snapped[stop].node,
+          stop,
+          (body) => request(JSON.stringify(body)),
+          scenario?.disruptions,
+        );
+        rounds = [...rounds, plan.round];
+        const legs = [...route.legs.slice(0, from), ...plan.legs];
+        route = {
+          order: [0, ...order.slice(0, from), ...plan.order, ...(loop ? [0] : [])],
+          legs,
+          meters: legs.reduce((n, l) => n + l.meters, 0),
+        };
+      } else if (retry || loop !== timeline.trip.loop) {
         const tail = await appendVisit(
           trip,
           last,
@@ -293,7 +353,6 @@ export function usePlayback(
           currentResult.snapped[last].node,
           scenario?.disruptions,
         );
-        if (retry) order.push(retry);
         route = extendRoute(route, order, loop, tail);
       }
       const next = makeTimeline(
@@ -304,6 +363,7 @@ export function usePlayback(
         timeline.cargo,
         attempts,
         stop ? 0 : wait,
+        rounds,
       );
       setPreview({ route, timeline: next });
       set(confirmPreview(player, next));

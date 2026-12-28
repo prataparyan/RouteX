@@ -98,31 +98,36 @@ export default function SimulationPanel({
   const { trip, drops } = timeline;
   const leg = frame ? frame.leg : timeline.legs[0];
   const progress = done ? 1 : Math.min(frame?.progress ?? 0, 0.99);
-  const status = playback.waiting
-    ? 'Confirm'
-    : ready
-      ? 'Ready'
-      : done
-        ? 'Complete'
-        : phase === 'paused'
-          ? 'Paused'
-          : frame?.repair
-            ? 'Repair'
-            : frame?.serving
-              ? 'At stop'
-              : 'Live';
-  const title = scenario
-    ? 'Replanned route'
-    : compare
-      ? 'Trip comparison'
+  const status = playback.review
+    ? 'Ready'
+    : playback.waiting
+      ? 'Confirm'
       : ready
-        ? 'Route simulation'
-        : names[mode] + ' route';
+        ? 'Ready'
+        : done
+          ? 'Complete'
+          : phase === 'paused'
+            ? 'Paused'
+            : frame?.repair
+              ? 'Repair'
+              : frame?.serving
+                ? 'At stop'
+                : 'Live';
+  const title =
+    timeline.rounds.length && !done
+      ? 'Round ' + (timeline.rounds.length + 1)
+      : scenario
+        ? 'Replanned route'
+        : compare
+          ? 'Trip comparison'
+          : ready
+            ? 'Route simulation'
+            : names[mode] + ' route';
   const playButton = ready || phase === 'paused';
   const controls = playback.waiting ? (
     <button className="primary replay" onClick={confirm}>
       <PackageCheck />
-      Review handover
+      {playback.review ? 'Review reattempt route' : 'Review handover'}
     </button>
   ) : (
     <div className="controls">
@@ -214,15 +219,17 @@ export default function SimulationPanel({
             <div className="next">
               <div>
                 <small>
-                  {playback.waiting
-                    ? 'Awaiting confirmation'
-                    : frame?.serving
-                      ? 'Delivering at'
-                      : ready
-                        ? 'First stop'
-                        : scenario?.priority.includes(trip.stops[leg.stop])
-                          ? 'Urgent stop'
-                          : 'Next stop'}
+                  {playback.review
+                    ? 'First reattempt'
+                    : playback.waiting
+                      ? 'Awaiting confirmation'
+                      : frame?.serving
+                        ? 'Delivering at'
+                        : ready
+                          ? 'First stop'
+                          : scenario?.priority.includes(trip.stops[leg.stop])
+                            ? 'Urgent stop'
+                            : 'Next stop'}
                 </small>
                 <strong>
                   {leg.stop
@@ -234,22 +241,26 @@ export default function SimulationPanel({
               </div>
               <div>
                 <small>
-                  {playback.waiting
-                    ? 'Arrived'
-                    : frame?.repair
-                      ? 'Repair left'
-                      : frame?.serving
-                        ? 'Arrived'
-                        : 'ETA'}
+                  {playback.review
+                    ? 'Status'
+                    : playback.waiting
+                      ? 'Arrived'
+                      : frame?.repair
+                        ? 'Repair left'
+                        : frame?.serving
+                          ? 'Arrived'
+                          : 'ETA'}
                 </small>
                 <strong>
-                  {playback.waiting
-                    ? arrivalClock(startMinutes, leg.arrival)
-                    : frame?.repair
-                      ? duration(frame.repair)
-                      : frame?.serving
-                        ? arrivalClock(startMinutes, leg.arrival)
-                        : eta(startMinutes + leg.arrival / 60)}
+                  {playback.review
+                    ? 'Ready'
+                    : playback.waiting
+                      ? arrivalClock(startMinutes, leg.arrival)
+                      : frame?.repair
+                        ? duration(frame.repair)
+                        : frame?.serving
+                          ? arrivalClock(startMinutes, leg.arrival)
+                          : eta(startMinutes + leg.arrival / 60)}
                 </strong>
               </div>
             </div>

@@ -138,9 +138,12 @@ int main(){
     for(int& u:nodes)if(!(cin>>u)||u<0||u>=n)return 1;
     // A live trip can start away from its depot. Fixed urgent stops form
     // a prefix. Only the suffix after the final priority stop is optimized.
-    int depot=nodes[0], fixed_count=0;
+    int depot=nodes[0], fixed_count=0, avoid_first=0;
     if(cin>>depot){
         if(!(cin>>fixed_count)||depot<0||depot>=n||fixed_count<0||fixed_count>=k)return 1;
+        if(cin>>avoid_first){
+            if(avoid_first<0 || avoid_first>=k || (avoid_first && (fixed_count || k<3)))return 1;
+        }
     }else depot=nodes[0];
     Matrix d(k,vector<double>(k));
     vector<Path> parent(k);
@@ -159,6 +162,9 @@ int main(){
     for(int i=0;i<size;i++)
         for(int j=0;j<size;j++)
             tail[i][j]=d[i+fixed_count][j==0?0:j+fixed_count];
+    // Only the initial transition is forbidden. Dijkstra paths, the FIFO
+    // benchmark and later visits to the customer retain their actual costs.
+    if(avoid_first)tail[0][avoid_first]=INF;
     Path base(size);
     iota(base.begin(),base.end(),0);
     auto expand=[&](const Path& suffix){
@@ -172,7 +178,7 @@ int main(){
     const Path greedy=expand(seed);
     Path heuristic=expand(two_opt(seed,tail,loop));
     Path fallback=expand(two_opt(base,tail,loop));
-    if(length(fallback,d,loop)<length(heuristic,d,loop))heuristic=fallback;
+    if((!avoid_first || fallback[1]!=avoid_first) && length(fallback,d,loop)<length(heuristic,d,loop))heuristic=fallback;
     const Path best=size<=13?expand(exact(tail,loop)):heuristic;
     auto emit=[&](Path p){
         cout<<"{\"meters\":"<<length(p,d,loop)<<",\"order\":";

@@ -117,6 +117,13 @@ function dispatchGraph(value: unknown, count: number) {
     typeof priority === 'number' && Number.isInteger(priority) && priority >= 0 && priority < count,
     'Invalid priority queue.',
   );
+  const avoidFirst = value.avoidFirst ?? 0;
+  check(
+    typeof avoidFirst === 'number' &&
+      Number.isInteger(avoidFirst) &&
+      (avoidFirst === 0 || (priority === 0 && count > 2 && avoidFirst > 0 && avoidFirst < count)),
+    'Invalid first-stop constraint.',
+  );
   check(Array.isArray(disruptions) && disruptions.length <= roads.length, 'Invalid road events.');
   const baseline = value.background ?? 'Clear';
   check(
@@ -165,7 +172,14 @@ function dispatchGraph(value: unknown, count: number) {
     if (rule !== 'block')
       adjusted.push(rule ? key + ' ' + Number(edge.slice(sep + 1)) * rule.time : edge);
   }
-  return { origin, priority, rules, network: adjusted.join('\n'), size: adjusted.length };
+  return {
+    origin,
+    priority,
+    avoidFirst,
+    rules,
+    network: adjusted.join('\n'),
+    size: adjusted.length,
+  };
 }
 
 export async function plan(body: unknown): Promise<RouteResult> {
@@ -185,7 +199,7 @@ export async function plan(body: unknown): Promise<RouteResult> {
       [points.length, live?.size ?? edges.length, stops.length, Number(loop)].join(' '),
       live?.network ?? network,
       ids.join(' '),
-      ...(live ? [[snapped[0].node, live.priority].join(' ')] : []),
+      ...(live ? [[snapped[0].node, live.priority, live.avoidFirst].join(' ')] : []),
     ].join('\n') + '\n';
   let routes: SolverResult;
   try {

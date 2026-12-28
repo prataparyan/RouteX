@@ -56,8 +56,8 @@ export function stats(attempts: Attempt[], total: number) {
   };
 }
 
-// Only the tail changes. Append after every already scheduled customer,
-// immediately before the depot. Preserve the driven path and prior estimates.
+// Forecast the extra mileage before the round is complete. The planner
+// replaces this provisional order before the rider starts the next round.
 export async function appendVisit(
   trip: Trip,
   last: number,

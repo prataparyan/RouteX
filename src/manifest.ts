@@ -1,3 +1,4 @@
+import type { RetryRound } from './rounds.ts';
 import { maxAttempts, type Attempt } from './attempts.ts';
 import { traffic, type Stop, type Route } from '../shared.ts';
 import type { Trip, StopRow } from './utils.ts';
@@ -96,6 +97,7 @@ export function drivingSpeed(trip: Trip) {
   return trip.speed * (trip.vehicle ? traffic[trip.vehicle.traffic].speed : 1);
 }
 export interface Assignment {
+  rounds?: RetryRound[];
   partner: string;
   trip: Trip;
   // Stop indices are stable even if two deliveries share a location and name.

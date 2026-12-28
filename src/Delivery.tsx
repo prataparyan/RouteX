@@ -544,13 +544,19 @@ export function DeliveryPanel({
   const next = job.trip.stops[id];
   const load = frame.load;
   const done = complete(job);
-  const { player, waiting, setRate, toggle } = playback;
+  const { player, waiting, setRate, toggle, review } = playback;
   const paused = player.phase === 'paused';
   return (
     <section className="panel handoff" aria-label="Delivery progress">
       <header>
         <ClipboardCheck />
-        <h2>{done ? 'Batch complete' : 'Delivery run'}</h2>
+        <h2>
+          {done
+            ? 'Batch complete'
+            : job.rounds?.length
+              ? 'Round ' + (job.rounds.length + 1)
+              : 'Delivery run'}
+        </h2>
         <span className="status">
           {job.confirmed.length} / {job.trip.stops.length - 1} delivered
         </span>
@@ -568,7 +574,15 @@ export function DeliveryPanel({
       ) : (
         <div className="next">
           <div>
-            <small>{waiting ? 'Arrived at' : id ? 'Next delivery' : 'Return to depot'}</small>
+            <small>
+              {review
+                ? 'First reattempt'
+                : waiting
+                  ? 'Arrived at'
+                  : id
+                    ? 'Next delivery'
+                    : 'Return to depot'}
+            </small>
             <strong>{next.name}</strong>
           </div>
           {!!id && <b>{kg(next.weight_kg!)}</b>}
@@ -600,8 +614,10 @@ export function DeliveryPanel({
           <dd>{money(frame.cost)}</dd>
         </div>
         <div>
-          <dt>{done ? 'Finished' : waiting ? 'Arrived' : 'ETA'}</dt>
-          <dd>{eta(startMinutes + (frame.leg?.arrival ?? frame.elapsed) / 60)}</dd>
+          <dt>{done ? 'Finished' : review ? 'Status' : waiting ? 'Arrived' : 'ETA'}</dt>
+          <dd>
+            {review ? 'Ready' : eta(startMinutes + (frame.leg?.arrival ?? frame.elapsed) / 60)}
+          </dd>
         </div>
       </dl>
       <QueueCounts timeline={playback.timeline!} done={done} open={report} />
@@ -612,7 +628,7 @@ export function DeliveryPanel({
       ) : waiting ? (
         <button className="primary" onClick={confirm}>
           <Check />
-          {id ? 'Confirm delivery' : 'Confirm return'}
+          {review ? 'Review reattempt route' : id ? 'Confirm delivery' : 'Confirm return'}
         </button>
       ) : (
         <>

@@ -225,7 +225,7 @@ test('restarts preserve reservations and confirmed stops, then a second trip use
   assert.notEqual(accepted.view.mine, batch);
 });
 
-test('FIFO retries survive a restart, enforce the third attempt and force a return on a one-way trip', async (t) => {
+test('Optimized rounds survive a restart, enforce the third attempt and force a return on a one-way trip', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'routex-attempts-'));
   const path = join(dir, 'test.sqlite');
   let server = await serve(path);
@@ -261,26 +261,42 @@ test('FIFO retries survive a restart, enforce the third attempt and force a retu
   for (const [i, id] of rest.entries())
     assert.equal((await log(i + 2, id, 'delivered')).status, 200);
   const n = order.length;
-  assert.equal((await log(n, b, 'delivered')).status, 409);
-  assert.equal((await log(n, a, 'retry')).status, 200);
-  assert.equal((await log(n + 1, b, 'delivered')).status, 200);
-  assert.equal((await log(n + 2, a, 'retry')).status, 409);
-  const fail = await log(n + 2, a, 'failed', 'Incorrect address');
+  const scheduled = (await send()).pool.batches[0];
+  assert.equal(scheduled.rounds?.length, 1);
+  assert.equal(scheduled.rounds?.[0].count, 2);
+  assert.equal(scheduled.rounds?.[0].wait, undefined);
+  assert.ok(scheduled.rounds![0].meters <= scheduled.rounds![0].fifoMeters + 0.001);
+  const [first, secondStop] = scheduled.order!.slice(n);
+  assert.deepEqual(new Set([first, secondStop]), new Set([a, b]));
+  const begin = (visit: number) => send({ action: 'beginRound', batch, visit });
+  assert.equal((await log(n, first, 'delivered')).status, 409);
+  assert.equal((await begin(n - 1)).status, 409);
+  await server.close();
+  server = await serve(path);
+  assert.deepEqual((await send()).pool.batches[0].rounds, scheduled.rounds);
+  assert.equal((await begin(n)).status, 200);
+  assert.equal((await begin(n)).status, 409);
+  assert.equal((await log(n, secondStop, 'delivered')).status, 409);
+  assert.equal((await log(n, first, 'retry')).status, 200);
+  assert.equal((await log(n + 1, secondStop, 'delivered')).status, 200);
+  assert.equal((await begin(n + 2)).status, 200);
+  assert.equal((await log(n + 2, first, 'retry')).status, 409);
+  const fail = await log(n + 2, first, 'failed', 'Incorrect address');
   const job = fail.pool.batches[0];
-  assert.equal(packageStatus(fail.pool, ids[a - 1]), 'Return pending');
+  assert.equal(packageStatus(fail.pool, ids[first - 1]), 'Return pending');
   assert.equal(job.attempts?.at(-1)?.reason, 'Incorrect address');
   assert.equal(complete(job), false);
-  assert.equal(remainingLoad(job), job.trip.stops[a].weight_kg);
+  assert.equal(remainingLoad(job), job.trip.stops[first].weight_kg);
   const base = await plan(job.trip);
   const route = extendRoute(base.optimized, job.order!, needsDepot(job), job.tail);
-  assert.deepEqual(route.order, [0, ...order, a, b, a, 0]);
+  assert.deepEqual(route.order, [0, ...order, first, secondStop, first, 0]);
   for (const [i, leg] of route.legs.entries()) {
     assert.equal(leg.path[0], base.snapped[route.order[i]].node);
     assert.equal(leg.path.at(-1), base.snapped[route.order[i + 1]].node);
   }
   assert.equal((await log(n + 3, 0, 'delivered')).status, 400);
   const finish = await log(n + 3, 0, 'returned');
-  assert.equal(packageStatus(finish.pool, ids[a - 1]), 'Returned');
+  assert.equal(packageStatus(finish.pool, ids[first - 1]), 'Returned');
   assert.equal(complete(finish.pool.batches[0]), true);
   assert.equal(remainingLoad(finish.pool.batches[0]), 0);
   assert.equal(poolTotals(finish.pool).claimed, 0);
