@@ -2,8 +2,7 @@ import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   available,
   batchTrip,
-  signature,
-  suggestions,
+  type Availability,
   type Rider,
   type PoolView,
   type Command,
@@ -41,26 +40,27 @@ export function useAssignment(key: string) {
   const [offline, setOffline] = useState('');
   const [stored, mark] = useState(true);
   const [dismissed, dismiss] = useState<string[]>(() => read(key + '-finished', [], true));
-  const [skip, skipOffers] = useState<Record<string, string[]>>(() =>
-    read(key + '-skip', {}, true),
-  );
   const seq = useRef(0);
   const posting = useRef(false);
   const profile = profiles.find((p) => p.key === riderKey);
   const pool = view?.pool;
   const last = pool?.batches.find((b) => b.id === view?.mine);
   const job = last && (!complete(last) || !dismissed.includes(last.id)) ? last : undefined;
-  const skipId = pool?.id + '-' + riderKey;
-  const matches = useMemo(
-    () => (pool && profile && !job ? suggestions(pool, profile.vehicle.availableKg!) : []),
-    [pool, profile, job],
+  const match = view?.match;
+  const remaining = useMemo(
+    () => match?.ids ?? (pool ? available(pool).filter((i) => !view?.excluded?.includes(i)) : []),
+    [match, pool, view?.excluded],
   );
-  const offer = matches.find((o) => !skip[skipId]?.includes(signature(o.ids)));
+  const owned = useMemo(
+    () => pool?.batches.filter((b) => view?.owned?.includes(b.id)) ?? [],
+    [pool, view?.owned],
+  );
+  const offer = profile && !job ? match?.offer : undefined;
   const suggested = useMemo(
     () => (pool && profile && offer ? batchTrip(pool, offer.ids, profile) : undefined),
     [pool, profile, offer],
   );
-  const remaining = useMemo(() => (pool ? available(pool) : []), [pool]);
+
   const refresh = useCallback(async () => {
     if (posting.current) return;
     const ticket = ++seq.current;
@@ -76,7 +76,9 @@ export function useAssignment(key: string) {
         old &&
         old.pool?.id === data.pool?.id &&
         old.pool?.revision === data.pool?.revision &&
-        old.mine === data.mine
+        old.mine === data.mine &&
+        old.ready === data.ready &&
+        JSON.stringify(old.match) === JSON.stringify(data.match)
           ? old
           : data,
       );
@@ -102,18 +104,45 @@ export function useAssignment(key: string) {
       window.removeEventListener('storage', sync);
     };
   }, [refresh, key]);
-  async function send(command: Command) {
+  // Switching profiles in this tab leaves checked-in riders online. Only
+  // explicit check-ins can create availability. Closing the tab stops renewal.
+  const rosterKey = key + '-roster';
+  const checkedIn = useRef(new Set(read<string[]>(rosterKey, [], true)));
+  function rememberOnline(id: string, online: boolean) {
+    if (online) checkedIn.current.add(id);
+    else checkedIn.current.delete(id);
+    write(rosterKey, [...checkedIn.current], true);
+  }
+  useEffect(() => {
+    async function pulse(id: string) {
+      try {
+        const response = await fetch('/api/availability', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-RouteX-Rider': id },
+          body: JSON.stringify({ action: 'pulse' }),
+        });
+        if (response.ok && !(await response.json()).online) rememberOnline(id, false);
+      } catch {
+        /* A disconnected rider expires on the server. */
+      }
+    }
+    const timer = setInterval(() => checkedIn.current.forEach((id) => void pulse(id)), 20000);
+    return () => clearInterval(timer);
+  }, []);
+  async function post(command: Command | Availability, endpoint: string) {
     if (posting.current) throw Error('Please wait for your previous action.');
     seq.current++;
     posting.current = true;
     try {
-      const response = await fetch('/api/pool', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-RouteX-Rider': riderKey },
         body: JSON.stringify(command),
       });
       const data = await response.json();
       if (!response.ok) throw Error(data.error ?? 'Unable to update the delivery pool.');
+      if (command.action === 'online' || command.action === 'offline')
+        rememberOnline(riderKey, command.action === 'online');
       setView(data);
       setOffline('');
     } finally {
@@ -121,6 +150,8 @@ export function useAssignment(key: string) {
       void refresh();
     }
   }
+  const send = (command: Command) => post(command, '/api/pool');
+  const availability = (command: Availability) => post(command, '/api/availability');
   function role(next: boolean) {
     switchRole(next);
     write(key + '-partner', next, true);
@@ -134,32 +165,20 @@ export function useAssignment(key: string) {
       write(key + '-selected', id, true);
     }
   }
-  function save(rider: Rider) {
+  async function save(rider: Rider) {
+    await availability({ action: 'online', rider });
     const next = [
       ...read<Profile[]>(key + '-profiles', profiles).filter((p) => p.key !== riderKey),
       { ...rider, key: riderKey },
     ];
     setProfiles(next);
     mark(write(key + '-profiles', next) && write(key + '-selected', riderKey, true));
-    clear();
-  }
-  function updateSkip(list: string[]) {
-    const next = { ...skip, [skipId]: list };
-    skipOffers(next);
-    write(key + '-skip', next, true);
-  }
-  function clear() {
-    updateSkip([]);
-  }
-  function reject() {
-    if (offer) updateSkip([...(skip[skipId] ?? []), signature(offer.ids)]);
   }
   function another() {
     if (last && complete(last)) {
       const next = [...dismissed, last.id];
       dismiss(next);
       write(key + '-finished', next, true);
-      clear();
     }
   }
   return {
@@ -174,10 +193,12 @@ export function useAssignment(key: string) {
     offer,
     suggested,
     remaining,
-    canRetry: matches.length > 0,
+    owned,
+    excluded: view?.excluded,
+    match,
+    ready: view?.ready ?? 0,
+    availability,
     another,
-    clear,
-    reject,
     send,
     refresh,
     offline,

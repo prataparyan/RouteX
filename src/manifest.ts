@@ -98,6 +98,9 @@ export function drivingSpeed(trip: Trip) {
 }
 export interface Assignment {
   rounds?: RetryRound[];
+  totals?: { meters: number; seconds: number; liters: number; cost: number };
+  requests?: import('./priority.ts').PriorityChange[];
+  firstLegs?: Route['legs'];
   partner: string;
   trip: Trip;
   // Stop indices are stable even if two deliveries share a location and name.

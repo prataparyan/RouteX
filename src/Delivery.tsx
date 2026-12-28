@@ -1,5 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Radio,
+  Route,
+  Zap,
   ArrowRight,
   Check,
   PackageCheck,
@@ -29,9 +32,17 @@ import {
   totalLoad,
   traffic,
 } from './manifest.ts';
-import { poolTotals, type Pool, type Rider, type Offer, hasActive } from './matching.ts';
+import {
+  poolTotals,
+  type Pool,
+  type MatchStatus,
+  type Rider,
+  type Offer,
+  hasActive,
+} from './matching.ts';
 import type { Trip } from './utils.ts';
 import { QueueCounts, AttemptHistory } from './Handover.tsx';
+import { currentPass } from './priority.ts';
 import { money, eta, clock, km } from './format.ts';
 import { rates, type Rate } from './simulation.ts';
 import type { Playback } from './usePlayback.ts';
@@ -68,7 +79,9 @@ export function WarehousePanel({
   publish,
   upload,
   details,
+  readyRiders,
 }: {
+  readyRiders: number;
   pool?: Pool | null;
   missing: number;
   ready: boolean;
@@ -117,6 +130,10 @@ export function WarehousePanel({
                   ? summary.returned + ' returned to the warehouse.'
                   : 'Every package has been delivered.'}
           </p>
+          <div className="fleetCount">
+            <Radio />
+            {readyRiders} {readyRiders === 1 ? 'rider' : 'riders'} available
+          </div>
           {pool.batches.length > 0 && (
             <button className="activeBatch" onClick={details}>
               <PackageCheck />
@@ -446,7 +463,9 @@ export function PartnerPanel({
   reject,
   retry,
   available,
-  canRetry,
+  match,
+  toggle,
+  plan,
   disabled,
 }: {
   profile?: Rider;
@@ -456,17 +475,78 @@ export function PartnerPanel({
   reject: () => void;
   retry: () => void;
   available: number;
-  canRetry: boolean;
+  match?: MatchStatus;
+  toggle: () => void;
+  plan?: () => void;
   disabled: boolean;
 }) {
+  const canRetry = match?.canReview;
+  const held = match?.held[0];
+  const waiting = !!held && !offer && !available;
   return (
-    <section className="panel handoff" aria-label="Batch matching">
+    <section className="panel handoff fleetPanel" aria-label="Batch matching" aria-live="polite">
       <header>
         <Package />
-        <h2>{offer ? 'Suggested batch' : profile ? 'No matching batch' : 'Find a batch'}</h2>
-        {offer && <span className="status">Available</span>}
+        <h2>
+          {offer
+            ? 'Suggested batch'
+            : waiting
+              ? 'One-trip priority'
+              : profile
+                ? match
+                  ? 'No matching batch'
+                  : 'Offline'
+                : 'Find a batch'}
+        </h2>
+        {match && <span className="status">Online</span>}
       </header>
-      {profile && offer ? (
+      {profile && !match ? (
+        <>
+          <p>
+            {profile.vehicle.name} · {kg(profile.vehicle.availableKg!)} available. Go online to
+            receive batch offers.
+          </p>
+          <button className="primary" onClick={toggle}>
+            <Radio />
+            Go online
+          </button>
+        </>
+      ) : waiting ? (
+        <>
+          <div className="heldLoad">
+            <Truck />
+            <span>
+              <strong>
+                {held.vehicle} · {kg(held.capacity)} free
+              </strong>
+              <small>
+                {held.ids.length} {held.ids.length === 1 ? 'package' : 'packages'} ·{' '}
+                {kg(held.weight)} total
+              </small>
+            </span>
+          </div>
+          <p>
+            An available rider can take this batch in one trip. We’ll show split trips if all
+            eligible riders decline or become unavailable.
+          </p>
+          {match!.held.length > 1 && (
+            <p>
+              {match!.held.length === 2
+                ? 'One more batch has'
+                : match!.held.length - 1 + ' more batches have'}{' '}
+              one-trip offers.
+            </p>
+          )}
+          {canRetry && (
+            <button className="outline" onClick={retry}>
+              Review rejected batches
+            </button>
+          )}
+          <button className="outline" onClick={choose}>
+            Change vehicle
+          </button>
+        </>
+      ) : profile && offer ? (
         <>
           <div className="loadLine">
             <span>
@@ -487,7 +567,21 @@ export function PartnerPanel({
               ? 'Stops within ' + Math.ceil(offer.span) + ' m of a central drop'
               : 'One delivery location'}
           </p>
-          <p>Packages stay available until you accept.</p>
+          {plan ? (
+            <button className="routeAction" onClick={plan} disabled={disabled}>
+              <Route />
+              <span>
+                Plan multiple trips<small>Compare routes for {available} available packages</small>
+              </span>
+              <ChevronRight />
+            </button>
+          ) : (
+            <p>
+              {match?.single
+                ? 'One trip covers this entire batch.'
+                : 'Packages stay available until you accept.'}
+            </p>
+          )}
           <div className="offerActions">
             <button className="outline" disabled={disabled} onClick={reject}>
               Reject
@@ -501,14 +595,21 @@ export function PartnerPanel({
       ) : (
         <>
           <p>
-            {!available
-              ? 'No packages are available. New suggestions will appear when the warehouse adds packages or a rider releases a batch.'
-              : !profile
-                ? 'Choose your vehicle and available capacity. RouteX groups nearby deliveries for you.'
-                : canRetry
-                  ? 'You’ve reviewed all matching batches. You can revisit them or choose another vehicle.'
+            {canRetry
+              ? 'You’ve reviewed the matching batches. Reopen them or choose another vehicle.'
+              : !available
+                ? 'No packages are available. Suggestions refresh when the warehouse adds packages or a rider releases a batch.'
+                : !profile
+                  ? 'Choose your vehicle and available capacity. RouteX groups nearby deliveries for you.'
                   : 'None of the available packages fit your capacity. Try a larger vehicle or wait for new packages.'}
           </p>
+          {plan && (
+            <button className="routeAction" onClick={plan}>
+              <Route />
+              <span>Review trip options</span>
+              <ChevronRight />
+            </button>
+          )}
           {canRetry && profile && (
             <button className="primary" onClick={retry}>
               Review rejected batches
@@ -520,6 +621,11 @@ export function PartnerPanel({
           </button>
         </>
       )}
+      {profile && match && (
+        <button className="compareLink offlineToggle" onClick={toggle}>
+          Go offline
+        </button>
+      )}
     </section>
   );
 }
@@ -529,6 +635,8 @@ export function DeliveryPanel({
   playback,
   startMinutes,
   report,
+  priority,
+  moreTrips,
   confirm,
   another,
 }: {
@@ -537,6 +645,8 @@ export function DeliveryPanel({
   playback: Playback;
   startMinutes: number;
   report: () => void;
+  priority: () => void;
+  moreTrips: boolean;
   confirm: () => void;
   another: () => void;
 }) {
@@ -545,6 +655,9 @@ export function DeliveryPanel({
   const load = frame.load;
   const done = complete(job);
   const { player, waiting, setRate, toggle, review } = playback;
+  const canPrioritize =
+    !done && !review && currentPass(job, frame.visited + Number(frame.serving)).length > 1;
+  const latest = job.requests?.[0];
   const paused = player.phase === 'paused';
   return (
     <section className="panel handoff" aria-label="Delivery progress">
@@ -621,9 +734,24 @@ export function DeliveryPanel({
         </div>
       </dl>
       <QueueCounts timeline={playback.timeline!} done={done} open={report} />
+      {(canPrioritize || latest) && (
+        <button className="routeAction" onClick={priority}>
+          <Zap />
+          <span>
+            {canPrioritize ? 'Prioritize a customer' : 'Priority history'}
+            {latest && (
+              <small>
+                {job.trip.stops[latest.stop].name} · {eta(startMinutes + latest.before / 60)} →{' '}
+                {eta(startMinutes + latest.after / 60)}
+              </small>
+            )}
+          </span>
+          <ChevronRight />
+        </button>
+      )}
       {done ? (
         <button className="outline" onClick={another}>
-          Find another batch <ArrowRight />
+          {moreTrips ? 'Review remaining trips' : 'Find another batch'} <ArrowRight />
         </button>
       ) : waiting ? (
         <button className="primary" onClick={confirm}>

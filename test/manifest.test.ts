@@ -144,17 +144,14 @@ async function begin(): Promise<Snapshot> {
   const timeline = makeTimeline(route, geo.points, trip);
   return { geo, result, route, timeline, frame: sample(timeline, 61) };
 }
-test('mid-edge urgent pickups respect capacity and do not reprice the driven prefix', async () => {
+test('priority changes preserve cargo and do not reprice the driven prefix', async () => {
   const s = await begin();
-  const stop = { ...stops[1], weight_kg: 401 };
-  await assert.rejects(dispatch(s, { kind: 'new', stop }, plan), /over capacity/);
-  const next = await dispatch(s, { kind: 'new', stop: { ...stop, weight_kg: 20 } }, plan);
-  const at = sample(next.timeline, s.frame.elapsed);
-  close(at.liters, s.frame.liters);
-  close(at.distance, s.frame.distance);
-  assert.equal(at.load, 120);
-  assert.equal(sample(next.timeline, next.timeline.legs[0].departure).load, 100);
-  assert.equal(sample(next.timeline, Infinity).load, 0);
+  const stop = pending(s).at(-1)!.stop;
+  const next = await dispatch(s, { kind: 'priority', stop }, plan);
+  const f = sample(next.timeline, s.frame.elapsed);
+  close(f.liters, s.frame.liters);
+  assert.equal(f.load, s.frame.load);
+  assert.equal(next.timeline.cargo.initial, s.timeline.cargo.initial);
 });
 test('cancelled cargo remains on the vehicle until the depot', async () => {
   const s = await begin();

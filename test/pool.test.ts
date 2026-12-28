@@ -91,8 +91,8 @@ async function serve(path: string) {
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const port = address.port;
-  async function request(key: string, data?: unknown) {
-    const res = await fetch('http://127.0.0.1:' + port + '/api/pool', {
+  async function request(key: string, data?: unknown, endpoint = 'pool') {
+    const res = await fetch('http://127.0.0.1:' + port + '/api/' + endpoint, {
       method: data ? 'POST' : 'GET',
       headers: { 'X-RouteX-Rider': key, 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -303,4 +303,165 @@ test('Optimized rounds survive a restart, enforce the third attempt and force a 
   assert.equal(poolTotals(finish.pool).returned, 1);
   assert.equal(poolTotals(finish.pool).delivered, order.length - 1);
   assert.equal((await log(n + 3, 0, 'returned')).status, 409);
+});
+
+test('priority only moves pending packages in a saved batch, preserves progress and serializes competing requests', async (t) => {
+  const { request, close } = await serve(':memory:');
+  t.after(close);
+  const a = randomUUID(),
+    other = randomUUID();
+  const { pool } = await request(a, { action: 'publish', trip, previous: null });
+  const ids = suggestions(pool, 50)[0].ids;
+  const batch = (await request(a, { action: 'accept', pool: pool.id, ids, rider })).view.mine!;
+  const job = (await request(a, { action: 'start', batch })).pool.batches[0];
+  const order = job.order!;
+  const base = { action: 'priority', batch, version: 0, visit: 0, elapsed: 32, stop: order.at(-1) };
+  for (const stop of [0, order[0], 6, 999])
+    assert.equal((await request(a, { ...base, stop })).status, 409);
+  assert.equal((await request(other, base)).status, 409);
+  assert.equal((await request(a, { ...base, elapsed: 9000 })).status, 409);
+  const results = await Promise.all([request(a, base), request(a, base)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const saved = results.find((r) => r.status === 200)!.pool.batches[0];
+  assert.deepEqual(saved.trip, job.trip);
+  assert.deepEqual(saved.ids, job.ids);
+  assert.equal(saved.order![0], base.stop);
+  assert.ok(saved.requests![0].after < saved.requests![0].before);
+  assert.equal(remainingLoad(saved), 50);
+  const second = await request(a, { ...base, elapsed: 34, version: 1, stop: order[2] });
+  const updated = second.pool.batches[0];
+  assert.deepEqual(updated.order!.slice(0, 2), [order[2], base.stop]);
+  const confirm = { action: 'confirm', batch, visit: 0, wait: 6, outcome: 'retry', stop: order[2] };
+  assert.equal((await request(a, confirm)).status, 409);
+  const retry = (await request(a, { ...confirm, version: 2 })).pool.batches[0];
+  assert.equal(retry.order!.at(-1), order[2]);
+  const elapsed = updated.requests![0].after + 10;
+  const third = { ...base, visit: 1, elapsed, version: 2 };
+  assert.equal((await request(a, { ...third, stop: order[2] })).status, 409);
+  const changed = (await request(a, { ...third, stop: order[1] })).pool.batches[0];
+  assert.deepEqual(changed.order!.slice(0, 3), [order[2], order[1], base.stop]);
+  assert.equal(changed.order!.at(-1), order[2]);
+  assert.deepEqual(changed.attempts, retry.attempts);
+  assert.deepEqual(changed.firstLegs![0], retry.firstLegs![0]);
+});
+
+test('late warehouse arrivals are isolated from every rider with a batch at intake', async (t) => {
+  const { request, close } = await serve(':memory:');
+  t.after(close);
+  const a = randomUUID(),
+    other = randomUUID();
+  const input = { ...trip, stops: [stops[0], stops[1], stops[6]] };
+  const { pool } = await request(a, { action: 'publish', trip: input, previous: null });
+  const accept = { action: 'accept', pool: pool.id, rider, ids: [1, 2] };
+  const first = await request(a, accept);
+  assert.equal(first.status, 200);
+  const batch = first.view.mine!;
+  const append = {
+    action: 'append',
+    pool: pool.id,
+    count: 3,
+    trip: { ...trip, stops: [stops[0], stops[4]] },
+  };
+  const added = await request(other, append);
+  assert.equal(added.status, 200);
+  assert.deepEqual(added.pool.batches[0], first.pool.batches[0]);
+  assert.equal((await request(other, append)).status, 409);
+  assert.equal((await request(a, { action: 'start', batch, first: 3 })).status, 400);
+  const start = await request(a, { action: 'start', batch, first: 2 });
+  assert.deepEqual(start.pool.batches[0].order, [2, 1]);
+  assert.deepEqual(start.view.excluded, [3]);
+  for (const [visit, stop] of [2, 1, 0].entries()) {
+    const r = await request(a, {
+      action: 'confirm',
+      batch,
+      visit,
+      stop,
+      wait: 2,
+      version: 1,
+      outcome: stop ? 'delivered' : 'returned',
+    });
+    assert.equal(r.status, 200);
+    if (!stop) assert.ok(r.pool.batches[0].totals!.meters > 0);
+  }
+  assert.equal((await request(a, { ...accept, ids: [3] })).status, 409);
+  assert.equal((await request(a, { ...accept, ids: [3], planned: true, basis: '3' })).status, 409);
+  const second = await request(other, { ...accept, ids: [3] });
+  assert.equal(second.status, 200);
+  assert.equal(second.pool.batches.length, 2);
+  assert.deepEqual(second.pool.batches[1].ids, [3]);
+});
+
+test('a multi-trip preview holds nothing, acceptance reserves only the first trip, stale plans fail', async (t) => {
+  const { request, close } = await serve(':memory:');
+  t.after(close);
+  const a = randomUUID(),
+    other = randomUUID();
+  const { pool } = await request(a, {
+    action: 'publish',
+    trip: { ...trip, loop: false },
+    previous: null,
+  });
+  const bike = { ...rider, vehicle: { ...rider.vehicle, availableKg: 35 } };
+  const data = { pool: pool.id, rider: bike, basis: available(pool).join(',') };
+  const preview = await request(a, data, 'trips');
+  assert.equal(preview.status, 200);
+  const result = preview.view as unknown as import('../src/matching.ts').TripPlan;
+  assert.equal(result.trips.length, 3);
+  assert.ok(result.trips[0].loop);
+  assert.equal((await request(other)).pool.batches.length, 0);
+  const take = { ...data, action: 'accept', planned: true, ids: result.trips[0].ids };
+  assert.equal((await request(a, { ...take, ids: result.trips[1].ids })).status, 409);
+  const accepted = await request(a, take);
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.pool.batches.length, 1);
+  assert.equal(accepted.pool.batches[0].trip.loop, true);
+  assert.equal((await request(other, take)).status, 409);
+  const remain = available(accepted.pool);
+  assert.equal(remain.length, 8 - take.ids.length);
+  const ids = suggestions(accepted.pool, 35)[0].ids;
+  const second = await request(other, { action: 'accept', pool: pool.id, rider: bike, ids });
+  assert.equal(second.status, 200);
+  assert.ok(second.pool.batches[1].ids.every((i) => remain.includes(i)));
+});
+
+test('an exact-fit vehicle takes priority over pending regular and multi-trip claims, including stale plans', async (t) => {
+  const { request, close } = await serve(':memory:');
+  t.after(close);
+  const a = randomUUID(),
+    b = randomUUID();
+  const van = {
+    ...rider,
+    name: 'Riya',
+    vehicle: { ...rider.vehicle, ...presets[4], availableKg: 100 },
+  };
+  const { pool } = await request(a, { action: 'publish', trip, previous: null });
+  const register = (key: string, r: Rider) =>
+    request(key, { action: 'online', rider: r }, 'availability');
+  const bike = await register(a, rider);
+  const basis = available(pool).join(',');
+  const data = { rider, pool: pool.id, basis };
+  const small = { ...data, action: 'accept', ids: bike.view.match!.offer!.ids };
+  const plan = await request(a, data, 'trips');
+  const first = (plan.view as unknown as import('../src/matching.ts').TripPlan).trips[0].ids;
+  const split = { ...small, planned: true, ids: first };
+  const full = await register(b, van);
+  assert.deepEqual(full.view.match!.offer!.ids, available(pool));
+  assert.equal(full.view.ready, 2);
+  assert.equal((await request(a)).view.match!.held[0].weight, 100);
+  assert.equal((await request(a, data, 'trips')).status, 409);
+  assert.equal((await request(a, small)).status, 409);
+  assert.equal((await request(a, split)).status, 409);
+  assert.equal((await request(b, { ...small, rider: van })).status, 409);
+  const decline = { action: 'decline', pool: pool.id, ids: available(pool) };
+  assert.equal((await request(b, decline, 'availability')).status, 200);
+  assert.equal((await request(a, data, 'trips')).status, 200);
+  assert.equal((await request(b, { action: 'review' }, 'availability')).status, 200);
+  assert.equal((await request(a, split)).status, 409);
+  assert.equal((await request(b, { action: 'offline' }, 'availability')).status, 200);
+  const taken = await request(a, split);
+  assert.equal(taken.status, 200);
+  const current = await register(b, van);
+  assert.deepEqual(current.pool.batches, taken.pool.batches);
+  assert.equal(current.view.match!.offer!.weight, 50);
+  assert.deepEqual(current.view.match!.ids, available(taken.pool));
 });

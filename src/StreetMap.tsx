@@ -327,7 +327,9 @@ export default function StreetMap({
       pinEl?.classList.toggle('done', !!i && state === 'Delivered');
       pinEl?.classList.toggle(
         'rush',
-        position > visited && state === 'Pending' && !!priority?.includes(stops[i]),
+        position > visited &&
+          (state === 'Pending' || state === 'Reattempt') &&
+          !!priority?.includes(stops[i]),
       );
       pinEl?.classList.toggle('nextPin', !!i && active && position === visited + 1);
     }

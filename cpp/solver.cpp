@@ -6,6 +6,7 @@
 #include <limits>
 #include <numeric>
 #include <queue>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -121,7 +122,7 @@ void array_json(const Path& path){
     cout<<']';
 }
 
-int main(){
+int main(int argc, char** argv){
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
     cout<<fixed<<setprecision(4);
@@ -156,6 +157,17 @@ int main(){
                 (j>fixed_count || (j==0 && loop));
             if(needed && !isfinite(d[i][j]))return 2;
         }
+    }
+    // Share one directed distance matrix across all candidate trip partitions.
+    if(argc==2 && string(argv[1])=="--matrix"){
+        cout<<'[';
+        for(int i=0;i<k;++i){
+            cout<<(i?",[":"[");
+            for(int j=0;j<k;++j)cout<<(j?",":"")<<d[i][j];
+            cout<<']';
+        }
+        cout<<']';
+        return 0;
     }
     const int size=k-fixed_count;
     Matrix tail(size,vector<double>(size));

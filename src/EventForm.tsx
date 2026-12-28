@@ -5,7 +5,6 @@ import {
   Ban,
   ChevronRight,
   Clock3,
-  MapPinPlus,
   MousePointer2,
   PackageX,
   TrafficCone,
@@ -20,13 +19,9 @@ import {
   type Scenario,
   type Change,
 } from './dispatch.ts';
-import { traffic, kg } from './manifest.ts';
+import { traffic } from './manifest.ts';
 import { eta } from './format.ts';
-import type { Point } from '../shared.ts';
-
-export type Selection =
-  | { kind: 'block' | 'traffic'; road?: number }
-  | { kind: 'new'; point?: Point; name?: string; weight?: string };
+export type Selection = { kind: 'block' | 'traffic'; road?: number };
 export interface EventInput {
   snapshot: Snapshot;
   selected?: Selection;
@@ -37,8 +32,7 @@ export interface EventInput {
   resetError: () => void;
 }
 const choices = [
-  ['priority', 'Prioritize a customer', 'Move a pending delivery to the front.', Zap],
-  ['new', 'Add urgent delivery', 'Choose a new address on the map.', MapPinPlus],
+  ['priority', 'Prioritize a customer', 'Deliver an existing package sooner.', Zap],
   ['cancel', 'Cancel delivery', 'Remove a pending stop from this trip.', PackageX],
   ['block', 'Block a road', 'Close a road section in both directions.', Ban],
   ['traffic', 'Introduce traffic', 'Change congestion on a road ahead.', TrafficCone],
@@ -59,9 +53,6 @@ export function EventForm({
   const roads = useMemo(() => upcomingRoads(snapshot), [snapshot]);
   const options = roads.filter((r) => kind !== 'traffic' || !r.slowed);
   const choice = choices.find((c) => c[0] === kind);
-  const point = selected?.kind === 'new' ? selected.point : undefined;
-  const [name, setName] = useState(selected?.kind === 'new' ? (selected.name ?? '') : '');
-  const [weight, setWeight] = useState(selected?.kind === 'new' ? (selected.weight ?? '') : '');
   const [which, select] = useState(0);
   const customer = queue[which];
   const { frame, timeline } = snapshot;
@@ -81,12 +72,10 @@ export function EventForm({
                 ? 'No pending deliveries'
                 : key === 'traffic' && !levels.length
                   ? 'Already at severe congestion'
-                  : key === 'new' && timeline.drops >= 50
-                    ? 'Delivery limit reached'
-                    : (key === 'block' && !roads.length) ||
-                        (key === 'traffic' && !roads.some((r) => !r.slowed))
-                      ? 'No eligible roads ahead'
-                      : '';
+                  : (key === 'block' && !roads.length) ||
+                      (key === 'traffic' && !roads.some((r) => !r.slowed))
+                    ? 'No eligible roads ahead'
+                    : '';
             return (
               <button
                 key={key}
@@ -115,11 +104,6 @@ export function EventForm({
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
-    if (kind === 'new' && point)
-      apply({
-        kind,
-        stop: { name: name.trim(), lat: point[0], lng: point[1], weight_kg: Number(weight) },
-      });
     if (kind === 'cancel' || kind === 'priority') apply({ kind, stop: customer.stop });
     if (kind === 'block') apply({ kind, road: Number(data.get('road')) });
     if (kind === 'traffic')
@@ -163,55 +147,11 @@ export function EventForm({
           </p>
         </>
       )}
-      {kind === 'new' && (
-        <>
-          <label>
-            Customer or stop name
-            <input
-              name="name"
-              required
-              maxLength={65}
-              value={name}
-              placeholder="e.g. Lakeside Pharmacy"
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <label>
-            Package weight (kg)
-            <input
-              required
-              type="number"
-              min="0.001"
-              step="0.001"
-              name="weight_kg"
-              value={weight}
-              onChange={(e) => {
-                setWeight(e.target.value);
-                resetError();
-              }}
-            />
-          </label>
-          <p>Pickup at the current position · {kg(frame.load)} already on board.</p>
-          <button className="outline" type="button" onClick={() => pick({ kind, name, weight })}>
-            <MousePointer2 />
-            {point ? 'Change location' : 'Choose on map'}
-          </button>
-          <p>
-            {point
-              ? point.map((n) => n.toFixed(5)).join(', ') + ' · This delivery will be next.'
-              : 'Select a point near a connected street.'}
-          </p>
-        </>
-      )}
       {(kind === 'block' || kind === 'traffic') && (
         <>
           <label>
             Upcoming road section
-            <select
-              name="road"
-              defaultValue={selected && selected.kind !== 'new' ? selected.road : undefined}
-              onChange={resetError}
-            >
+            <select name="road" defaultValue={selected?.road} onChange={resetError}>
               {options.map((r) => (
                 <option key={r.road} value={r.road}>
                   {r.name} · {Math.round(r.distance)} m ahead
@@ -270,7 +210,7 @@ export function EventForm({
           <ArrowLeft />
           Back
         </button>
-        <button className="primary" disabled={busy || (kind === 'new' && (!point || !name.trim()))}>
+        <button className="primary" disabled={busy}>
           {busy ? 'Replanning…' : 'Apply event'} <ArrowRight />
         </button>
       </div>

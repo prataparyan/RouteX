@@ -1,0 +1,406 @@
+.routeAction {
+  background: var(--soft);
+  color: var(--accent);
+  padding: 10px 12px;
+  margin: 11px 0;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.routeAction span {
+  flex: 1;
+  min-width: 0;
+}
+.routeAction small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.choiceRows {
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  display: grid;
+  gap: 5px;
+}
+.choiceRows button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 28px 1fr auto 18px;
+  padding: 12px;
+  text-align: left;
+  background: var(--soft);
+  border: 1px solid transparent;
+}
+.choiceRows button:disabled {
+  opacity: 0.68;
+}
+.tripNumber {
+  display: inline-grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 700;
+}
+.choiceRows strong,
+.choiceRows small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.choiceRows small {
+  font-weight: 500;
+}
+.choiceRows b {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.choiceRows button[aria-pressed='true'],
+.choiceRows button:not(:disabled):hover {
+  color: var(--accent);
+  border-color: var(--blue);
+  background: var(--pale);
+}
+.choiceRows [aria-pressed='true'] .tripNumber {
+  background: var(--blue);
+  color: white;
+  border-color: transparent;
+}
+.planAction {
+  width: 100%;
+  margin-top: 16px;
+  min-height: 44px;
+}
+.priorityHistory h3 {
+  margin: 20px 0 8px;
+}
+.priorityHistory article {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.priorityHistory span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.priorityHistory strong {
+  overflow-wrap: anywhere;
+}
+.priorityHistory small {
+  grid-column: 1/-1;
+}
+dialog:has(.tripPlanner) {
+  width: 522px;
+  background: var(--paper);
+  scrollbar-width: thin;
+}
+.tripPlanner,
+.riderHistory,
+.priorityForm {
+  font-variant-numeric: tabular-nums;
+}
+.planHeader,
+.planSavings,
+.tripPath > div,
+.tripPath > small,
+.tripFooter > small,
+.tripPlanner summary,
+.riderHistory summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.planHeader > svg,
+.planSavings > svg {
+  width: 34px;
+  height: 34px;
+  padding: 7px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--pale);
+}
+.planHeader small,
+.planList button small,
+.planSavings small {
+  display: block;
+  font-weight: 500;
+}
+.planHeader > div {
+  overflow-wrap: anywhere;
+}
+.planHeader > span {
+  margin-left: auto;
+  border-radius: 20px;
+  padding: 4px 10px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.planTotals {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1fr;
+  gap: 5px;
+  margin: 18px 0 13px;
+}
+.planTotals span {
+  text-align: center;
+}
+.planTotals span + span {
+  border-left: 1px solid var(--line);
+}
+.planTotals b {
+  display: block;
+  font-size: 16px;
+  letter-spacing: -0.45px;
+}
+.planSavings {
+  padding: 11px 14px;
+  background: var(--soft);
+  border-radius: 12px;
+  margin: 16px 0 12px;
+}
+.planSavings > svg {
+  background: transparent;
+  padding: 5px;
+  width: 29px;
+}
+.planSavings.better {
+  color: var(--green);
+  background: var(--mint);
+}
+.planSavings.better svg {
+  color: inherit;
+}
+.planSavings strong {
+  font-size: 13px;
+}
+.planList {
+  max-height: min(44vh, 430px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.planList section {
+  border-bottom: 1px solid var(--line);
+}
+.planList button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 30px 1fr auto auto;
+  gap: 11px;
+  padding: 12px 5px;
+  text-align: left;
+}
+.planList button span:nth-child(3) {
+  text-align: right;
+}
+.planList button svg {
+  color: var(--muted);
+}
+.planList button:hover,
+.planList button[aria-expanded='true'] {
+  background: var(--soft);
+}
+.planList button[aria-expanded='true'] svg,
+details[open] > summary svg {
+  transform: rotate(180deg);
+}
+.planList button[aria-expanded='true'] .tripNumber,
+.planList section:first-child .tripNumber {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: white;
+}
+.tripMap {
+  width: 100%;
+  height: auto;
+  background: var(--land);
+  border-radius: 11px;
+  display: block;
+}
+.tripPath {
+  padding: 6px 7px 13px;
+}
+.tripPath > small {
+  margin: 9px 0 4px;
+  color: var(--muted);
+}
+.tripPath > div {
+  padding: 4px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tripPath > div span {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 700;
+  width: 18px;
+}
+.tripPath > div b {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.tripPlanner summary,
+.riderHistory summary {
+  cursor: pointer;
+  list-style: none;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 650;
+  padding: 13px 4px;
+  color: var(--accent);
+}
+.tripPlanner summary::-webkit-details-marker,
+.riderHistory summary::-webkit-details-marker {
+  display: none;
+}
+.tooHeavy summary {
+  color: var(--orange);
+}
+.compareVehicle button {
+  margin: 10px auto;
+  color: var(--accent);
+}
+.compareVehicle,
+.tooHeavy {
+  border-bottom: 1px solid var(--line);
+}
+.tripFooter {
+  padding-top: 14px;
+}
+.tripFooter > small {
+  align-items: flex-start;
+}
+.tripFooter svg {
+  color: var(--green);
+}
+.tripFooter button svg {
+  color: white;
+}
+.riderHistory {
+  margin: 16px 0;
+}
+.riderHistory > div:not(.planTotals) {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.riderHistory > div small {
+  grid-column: 1/-1;
+}
+@media (max-width: 520px) {
+  .dialog:has(.tripPlanner, .priorityForm) {
+    padding: 17px;
+  }
+  .planTotals b {
+    font-size: 13px;
+  }
+  .planTotals small {
+    font-size: 11px;
+  }
+  .planHeader strong,
+  .planList button,
+  .choiceRows button {
+    font-size: 13px;
+  }
+  .planHeader,
+  .planList button,
+  .choiceRows button {
+    gap: 7px;
+  }
+  .choiceRows button {
+    padding: 9px 7px;
+  }
+  .planSavings {
+    padding: 10px;
+    gap: 7px;
+  }
+  .planSavings strong {
+    font-size: 12px;
+  }
+  .planList button small {
+    font-size: 11px;
+  }
+}
+@media (min-width: 801px) {
+  .handoff:has(.routeAction) {
+    max-height: calc(100% - 48px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+.beforeDeparture select {
+  width: 100%;
+  font-size: 14px;
+  margin: 8px 0 4px;
+  padding: 11px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--soft);
+}
+.beforeDeparture small {
+  font-weight: 400;
+}
+
+.fleetCount,
+.heldLoad {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--accent);
+}
+.fleetCount {
+  font-size: 12px;
+  font-weight: 650;
+  margin: 0 0 12px;
+}
+.heldLoad {
+  margin-top: 15px;
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.heldLoad span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.heldLoad small {
+  display: block;
+  margin-top: 3px;
+}
+.heldLoad svg {
+  height: 30px;
+  width: 30px;
+  padding: 5px;
+  border-radius: 8px;
+  background: var(--paper);
+}
+.fleetPanel .offlineToggle {
+  padding: 5px 0 0;
+  color: var(--muted);
+}
+.fleetPanel .offlineToggle:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.fleetPanel .outline + .outline {
+  margin-top: 9px;
+}
+.sOnetrip {
+  background: var(--pale);
+  color: var(--accent);
+}

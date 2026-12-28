@@ -10,12 +10,8 @@ import type {
 import { planRound, roundComplete } from './rounds.ts';
 import { makeTimeline, type Timeline, type Frame } from './simulation.ts';
 
-import { capacityError, validWeight, roundKg } from './manifest.ts';
 export type Incident =
-  | { kind: 'priority' | 'cancel'; stop: Stop }
-  | { kind: 'new'; stop: Stop }
-  | { kind: 'repair'; minutes: number }
-  | Disruption;
+  { kind: 'priority' | 'cancel'; stop: Stop } | { kind: 'repair'; minutes: number } | Disruption;
 
 export interface Change {
   title: string;
@@ -95,7 +91,7 @@ export async function dispatch(
   const { trip } = t;
   const locked = f.visited + Number(f.serving);
   const anchor = anchorIndex(t, f);
-  // Keep the current retry plan separate from newly added first visits.
+  // Keep the current retry plan separate from the remaining first visits.
   const retries = t.legs
     .slice(locked)
     .map((l) => l.stop)
@@ -104,31 +100,14 @@ export async function dispatch(
   let priority = (prev?.priority ?? []).filter((stop) => queue.includes(stop));
   let disruptions = prev?.disruptions ?? [];
   let holds = t.holds;
-  let cargo = t.cargo;
+  const cargo = t.cargo;
   let title: string, customer: Stop | undefined;
   switch (event.kind) {
     case 'priority':
-    case 'new':
-      if (event.kind === 'priority' && !queue.includes(event.stop))
-        throw Error('Only pending stops can be prioritized.');
-      if (event.kind === 'new') {
-        if (t.drops >= 50) throw Error('Maximum of 50 deliveries per trip.');
-        if (trip.vehicle) {
-          const kg = event.stop.weight_kg;
-          if (!validWeight(kg)) throw Error('Enter a positive package weight in kg.');
-          const error = capacityError(roundKg(f.load + kg), trip.vehicle);
-          if (error) throw Error(error);
-          cargo = {
-            ...cargo,
-            pickups: [...cargo.pickups, { kg, distance: f.distance, raw: f.raw }],
-          };
-        }
-        queue.push(event.stop);
-      }
+      if (!queue.includes(event.stop)) throw Error('Only pending stops can be prioritized.');
       customer = event.stop;
       priority = [event.stop, ...priority.filter((stop) => stop !== event.stop)];
-      title =
-        (event.kind === 'new' ? 'New urgent stop' : 'Priority request') + ' · ' + event.stop.name;
+      title = 'Priority request · ' + event.stop.name;
       break;
     case 'cancel':
       if (!queue.includes(event.stop)) throw Error('Only pending stops can be cancelled.');
@@ -156,6 +135,8 @@ export async function dispatch(
       holds = [...holds, { at: f.raw, duration: event.minutes * 60 }];
       title = 'Breakdown · ' + event.minutes + ' min repair';
       break;
+    default:
+      throw Error('Only packages already in the batch can be prioritized.');
   }
   const pendingStops = [...priority, ...queue.filter((stop) => !priority.includes(stop))];
   const response = await solve({

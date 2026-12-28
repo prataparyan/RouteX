@@ -1,3 +1,5 @@
+import { matchFor, roster, rejection, type DispatchPool } from './fleet.ts';
+import { planTrips } from './planner.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Express } from 'express';
@@ -14,24 +16,15 @@ import {
   validWeight,
   vehicleError,
 } from './src/manifest.ts';
-import {
-  batchTrip,
-  hasActive,
-  signature,
-  suggestions,
-  type Pool,
-  type PoolView,
-  type Rider,
-} from './src/matching.ts';
-import { snap } from './network.ts';
+import { batchTrip, hasActive, signature, type PoolView, type Rider } from './src/matching.ts';
+import { makeTimeline } from './src/simulation.ts';
+import { deliveryRoute, prioritize } from './src/priority.ts';
+import { roadPoints, snap } from './network.ts';
 import { roundComplete, pendingRound, planRound, startRound } from './src/rounds.ts';
 import { appendVisit, maxAttempts, reasons } from './src/attempts.ts';
 import type { Trip } from './src/utils.ts';
 
-interface State {
-  pool: Pool;
-  owners: Record<string, string>;
-}
+type State = DispatchPool;
 function conflict(ok: unknown, message: string): asserts ok {
   if (!ok) throw Object.assign(Error(message), { status: 409 });
 }
@@ -204,12 +197,107 @@ export function poolApi(
     const row = query.get();
     return row ? JSON.parse(String(row.state)) : undefined;
   }
+  const fleet = roster(db);
+  function allocation(s: State, key: string, rider: Rider) {
+    const list = fleet.online();
+    const registered = list.find((v) => v.id === key);
+    const cap = rider.vehicle.availableKg!;
+    conflict(
+      !registered || (registered.capacity === cap && registered.name === rider.vehicle.name),
+      'Your vehicle settings changed. Review the latest offer.',
+    );
+    return matchFor(s, list, key, cap);
+  }
   function view(s: State | undefined, key?: string): PoolView {
     if (!s) return { pool: null };
-    return { pool: s.pool, mine: s.pool.batches.findLast((b) => s.owners[b.id] === key)?.id };
+    const busy = new Set(s.pool.batches.filter((b) => !complete(b)).map((b) => s.owners[b.id]));
+    const idle = fleet.online().filter((v) => !busy.has(v.id));
+    const mine = idle.find((v) => v.id === key);
+    return {
+      ready: idle.length,
+      match: mine ? matchFor(s, idle, mine.id, mine.capacity).status : undefined,
+      pool: s.pool,
+      excluded: key ? s.excluded?.[key] : undefined,
+      owned: s.pool.batches.filter((b) => s.owners[b.id] === key).map((b) => b.id),
+      mine: s.pool.batches.findLast((b) => s.owners[b.id] === key)?.id,
+    };
   }
   app.get('/api/pool', (req, res) => {
     res.set('Cache-Control', 'no-store').json(view(read(), req.get('X-RouteX-Rider')));
+  });
+  app.post('/api/availability', (req, res) => {
+    const key = req.get('X-RouteX-Rider');
+    const input: unknown = req.body;
+    check(key && /^[0-9a-f-]{36}$/i.test(key) && isRecord(input), 'Choose a rider session.');
+    if (input.action === 'pulse') {
+      res.json({ online: fleet.pulse(key) });
+      return;
+    }
+    const s = read();
+    conflict(s, 'The warehouse has not uploaded packages yet.');
+    if (input.action === 'offline') fleet.offline(key);
+    else if (input.action === 'online') {
+      const rider = parseRider(input.rider);
+      const error = vehicleError(batchTrip(s.pool, [], rider));
+      check(!error, error);
+      conflict(
+        !s.pool.batches.some((b) => s.owners[b.id] === key && !complete(b)),
+        'Finish or release your current batch first.',
+      );
+      fleet.save({
+        id: key,
+        name: rider.vehicle.name,
+        capacity: rider.vehicle.availableKg!,
+        declined: [],
+      });
+    } else {
+      const entry = fleet.online().find((v) => v.id === key);
+      conflict(entry, 'Go online to see the latest offers.');
+      if (input.action === 'review') entry.declined = [];
+      else if (input.action === 'decline') {
+        const offer = view(s, key).match?.offer;
+        conflict(
+          input.pool === s.pool.id &&
+            offer &&
+            Array.isArray(input.ids) &&
+            input.ids.every(Number.isInteger) &&
+            signature(offer.ids) === signature(input.ids),
+          'This batch changed. Review your new suggestion.',
+        );
+        entry.declined.push(rejection(s.pool, offer.ids));
+      } else check(false, 'Unknown availability action.');
+      fleet.save(entry);
+    }
+    res.json(view(s, key));
+  });
+  // A preview never reserves parcels. Acceptance repeats the calculation and
+  // verifies the same available package IDs inside the write transaction.
+  async function preview(input: Record<string, unknown>, key: string, compare: boolean) {
+    const s = read();
+    conflict(s && s.pool.id === input.pool, 'This pool changed. Review the latest packages.');
+    conflict(
+      !s.pool.batches.some((b) => s.owners[b.id] === key && !complete(b)),
+      'Finish or release your current batch first.',
+    );
+    const rider = parseRider(input.rider);
+    const error = vehicleError(batchTrip(s.pool, [], rider));
+    check(!error, error);
+    const { status } = allocation(s, key, rider);
+    const ids = status.ids;
+    conflict(
+      ids.length || !status.held.length,
+      'A rider can carry this batch in one trip. Waiting for their decision.',
+    );
+    conflict(
+      input.basis === signature(ids),
+      'Available packages changed. Review the refreshed trips.',
+    );
+    return planTrips(s.pool, rider, ids, compare);
+  }
+  app.post('/api/trips', async (req, res) => {
+    const key = req.get('X-RouteX-Rider');
+    check(key && /^[0-9a-f-]{36}$/i.test(key) && isRecord(req.body), 'Choose a rider session.');
+    res.json(await preview(req.body, key, true));
   });
   app.post('/api/pool', async (req, res) => {
     const input: unknown = req.body;
@@ -219,7 +307,16 @@ export function poolApi(
     // Never hold a database lock across a call to the road solver.
     let upload: Trip | undefined, order: number[] | undefined;
     let visit: Assignment | undefined;
-    if (input.action === 'publish') {
+    let departure: Assignment | undefined;
+    let incoming: Trip | undefined;
+    let first: import('./src/matching.ts').TripEstimate | undefined;
+    if (input.action === 'accept' && input.planned === true) {
+      first = (await preview(input, key, false)).trips[0];
+      conflict(first, 'No parcels fit this vehicle.');
+    } else if (input.action === 'append') {
+      incoming = parseTrip(input.trip);
+      await compute(incoming);
+    } else if (input.action === 'publish') {
       upload = parseTrip(input.trip);
       await compute(upload);
     } else if (input.action === 'start') {
@@ -227,11 +324,67 @@ export function poolApi(
       const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
       conflict(b && !b.order, 'This batch is no longer ready to start.');
       order = (await compute(b.trip)).optimized.order;
+      if (input.first !== undefined) {
+        check(
+          typeof input.first === 'number' && order.includes(input.first) && input.first !== 0,
+          'Select a package in this batch.',
+        );
+        departure = await prioritize(
+          startDelivery(b, order),
+          input.first,
+          0,
+          roadPoints,
+          compute,
+          true,
+        );
+      }
+    } else if (input.action === 'priority') {
+      const s = read();
+      const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
+      conflict(
+        b?.order &&
+          !complete(b) &&
+          !pendingRound(b.rounds ?? []) &&
+          input.visit === history(b).length &&
+          input.version === (b.requests?.length ?? 0),
+        'This trip changed. Review your route.',
+      );
+      check(
+        typeof input.stop === 'number' &&
+          Number.isInteger(input.stop) &&
+          typeof input.elapsed === 'number' &&
+          Number.isFinite(input.elapsed),
+        'Select a pending package.',
+      );
+      const waiting = input.waiting ?? 0;
+      check(
+        typeof waiting === 'number' && range(waiting, 0, Number.MAX_SAFE_INTEGER / 1000),
+        'Invalid waiting time.',
+      );
+      visit = await prioritize(b, input.stop, input.elapsed, roadPoints, compute, false, waiting);
     } else if (input.action === 'confirm') {
       const s = read();
       const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
       conflict(b, 'This batch belongs to another rider.');
+      conflict(
+        (input.version ?? 0) === (b.requests?.length ?? 0),
+        'The route changed. Check the next delivery.',
+      );
       visit = await recordVisit(b, input, compute);
+      if (complete(visit)) {
+        const base = (await compute(visit.trip)).optimized;
+        const t = makeTimeline(
+          deliveryRoute(visit, base),
+          roadPoints,
+          { ...visit.trip, loop: needsDepot(visit) },
+          [],
+          undefined,
+          history(visit),
+          visit.returnWait,
+          visit.rounds,
+        );
+        visit.totals = { meters: t.distance, seconds: t.seconds, liters: t.liters, cost: t.cost };
+      }
     }
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -249,7 +402,32 @@ export function poolApi(
       } else {
         conflict(s, 'The warehouse has not uploaded packages yet.');
         const { pool, owners } = s;
-        if (input.action === 'accept') {
+        if (incoming) {
+          const depot = pool.trip.stops[0],
+            added = incoming.stops.slice(1);
+          conflict(
+            input.pool === pool.id && input.count === pool.trip.stops.length,
+            'This pool changed. Review the latest packages.',
+          );
+          check(
+            incoming.stops[0].lat === depot.lat && incoming.stops[0].lng === depot.lng,
+            'Use the same warehouse coordinates.',
+          );
+          check(
+            pool.trip.stops.length + added.length <= 51,
+            'This pool can hold up to 50 packages.',
+          );
+          // Each incoming row gets a fresh manifest ID. Active riders keep
+          // their original batches and are excluded from these later arrivals.
+          const extra = added.map((_, i) => pool.trip.stops.length + i);
+          const excluded = (s.excluded ??= {});
+          for (const b of pool.batches)
+            if (!complete(b)) {
+              const owner = owners[b.id];
+              excluded[owner] = [...(excluded[owner] ?? []), ...extra];
+            }
+          pool.trip.stops.push(...added);
+        } else if (input.action === 'accept') {
           conflict(input.pool === pool.id, 'This pool has changed. Review the new suggestion.');
           conflict(
             !pool.batches.some((b) => owners[b.id] === key && !complete(b)),
@@ -261,15 +439,31 @@ export function poolApi(
             Array.isArray(ids) && ids.length > 0 && ids.length <= 50 && ids.every(Number.isInteger),
             'Invalid batch.',
           );
-          const offer = suggestions(pool, rider.vehicle.availableKg!).find(
-            (o) => signature(o.ids) === signature(ids),
+          const { status, offers } = allocation(s, key, rider);
+          const candidates = status.ids;
+          const offer = first
+            ? input.basis === signature(candidates) && signature(first.ids) === signature(ids)
+              ? first
+              : undefined
+            : offers.find((o) => signature(o.ids) === signature(ids));
+          conflict(
+            offer,
+            status.held.some((batch) => batch.ids.some((id) => ids.includes(id)))
+              ? 'An available rider can carry this entire batch. Review the latest offers.'
+              : 'This batch is no longer available. Review the latest suggestion.',
           );
-          conflict(offer, 'This batch is no longer available. Review the latest suggestion.');
           const trip = batchTrip(pool, offer.ids, rider);
+          if (first) trip.loop = first.loop;
           const error = vehicleError(trip);
           check(!error, error);
           const id = randomUUID();
-          pool.batches.push({ ...assign(trip, rider.name), id, ids: offer.ids, trip });
+          pool.batches.push({
+            ...assign(trip, rider.name),
+            id,
+            ids: offer.ids,
+            planned: first ? true : undefined,
+            trip,
+          });
           owners[id] = key;
         } else {
           const b = pool.batches.find((b) => b.id === input.batch && owners[b.id] === key);
@@ -280,7 +474,7 @@ export function poolApi(
             delete owners[b.id];
           } else if (input.action === 'start' && order) {
             conflict(!b.order, 'This batch is already on the road.');
-            Object.assign(b, startDelivery(b, order));
+            Object.assign(b, departure ?? startDelivery(b, order));
           } else if (input.action === 'beginRound') {
             const rounds = b.rounds ?? [];
             conflict(
@@ -288,7 +482,17 @@ export function poolApi(
               'This reattempt round has already started or changed.',
             );
             b.rounds = startRound(rounds);
+          } else if (input.action === 'priority' && visit) {
+            conflict(
+              input.version === (b.requests?.length ?? 0) && input.visit === history(b).length,
+              'This trip changed. Review your route.',
+            );
+            Object.assign(b, visit);
           } else if (visit) {
+            conflict(
+              (input.version ?? 0) === (b.requests?.length ?? 0),
+              'Another tab changed the route.',
+            );
             // The solver may have yielded to another request for this same rider.
             conflict(
               history(b).length === history(visit).length - Number(!visit.returned),

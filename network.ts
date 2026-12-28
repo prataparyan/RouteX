@@ -18,6 +18,7 @@ const {
   roads,
   bounds: [[south, west], [north, east]],
 } = map;
+export const roadPoints = points;
 const edges: string[] = [],
   out: number[][] = points.map(() => []),
   back: number[][] = points.map(() => []);
@@ -108,6 +109,14 @@ export function snap(input: unknown) {
   return { node: id, offset: Math.round(best) };
 }
 const network = edges.join('\n');
+
+export async function roadMatrix(stops: Stop[]): Promise<number[][]> {
+  const ids = stops.map((s) => snap(s).node);
+  const input =
+    [[points.length, edges.length, ids.length, 1].join(' '), network, ids.join(' ')].join('\n') +
+    '\n';
+  return JSON.parse(await solve(input, ['--matrix']));
+}
 
 function dispatchGraph(value: unknown, count: number) {
   check(isRecord(value), 'Invalid dispatch request.');

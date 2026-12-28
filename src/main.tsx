@@ -83,14 +83,29 @@ import {
   validWeight,
 } from './manifest.ts';
 
+import { TripPlanner, RiderSummary } from './TripPlanner.tsx';
+import { PriorityForm } from './PriorityForm.tsx';
+import { priorityIds } from './priority.ts';
 import { RoundReview } from './RoundReview.tsx';
 import { HandOver, AttemptHistory, TripReport } from './Handover.tsx';
 import { stopStatus, type Outcome } from './attempts.ts';
 import { waitingSeconds } from './simulation.ts';
 import './delivery.css';
+import './planning.css';
 
 type Modal =
-  | { kind: 'attempts' | 'report' | 'activity' | 'riders' | 'release' | 'vehicle' | 'start' }
+  | {
+      kind:
+        | 'trips'
+        | 'priority'
+        | 'attempts'
+        | 'report'
+        | 'activity'
+        | 'riders'
+        | 'release'
+        | 'vehicle'
+        | 'start';
+    }
   | { kind: 'confirm'; handover: string }
   | { kind: 'details'; index: number }
   | { kind: 'inject'; selected?: Selection }
@@ -98,10 +113,12 @@ type Modal =
   | { kind: 'edit'; point: Stop; index: number }
   | { kind: 'new'; point: Stop }
   | { kind: 'settings' }
-  | { kind: 'import' }
+  | { kind: 'import'; append?: boolean; poolId?: string; count?: number }
   | { kind: 'reset' | 'compare' | 'export' };
 
 const headings: Record<Modal['kind'], string> = {
+  trips: 'Multi-trip plan',
+  priority: 'Customer priority',
   activity: 'Batch activity',
   attempts: 'Attempt history',
   report: 'Trip report',
@@ -164,29 +181,39 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const [draft, setData, saved] = useStore('routex-' + geo.date, defaults);
   const matching = useAssignment('routex-pool-' + geo.date);
   const { job, partner, stored, role, pool, profile, suggested, offer, remaining } = matching;
+  const held = partner && !job && !remaining.length && !!matching.match?.held.length;
+  const shown = useMemo(
+    () =>
+      held && matching.match
+        ? matching.match.held
+            .flatMap((batch) => batch.ids)
+            .filter((i) => !matching.excluded?.includes(i))
+        : remaining,
+    [matching.match, held, remaining, matching.excluded],
+  );
   const openTrip = useMemo(
     () =>
       pool
         ? {
             ...pool.trip,
-            stops: [pool.trip.stops[0], ...remaining.map((id) => pool.trip.stops[id])],
+            stops: [pool.trip.stops[0], ...shown.map((id) => pool.trip.stops[id])],
           }
         : draft,
-    [pool, remaining, draft],
+    [pool, shown, draft],
   );
   const data = partner ? (job?.trip ?? suggested ?? openTrip) : (pool?.trip ?? draft);
   const canEdit = !partner && !pool;
   const stats = pool && poolTotals(pool);
-  const statuses = useMemo(
+  const statuses = useMemo<string[] | undefined>(
     () =>
       !pool
         ? undefined
         : !partner
           ? pool.trip.stops.map((_, i) => packageStatus(pool, i))
           : !job && !offer
-            ? openTrip.stops.map(() => 'Available')
+            ? openTrip.stops.map(() => (held ? 'One trip' : 'Available'))
             : undefined,
-    [pool, partner, job, offer, openTrip],
+    [pool, partner, job, offer, openTrip, held],
   );
   const [notice, notify] = useState('');
   useEffect(() => {
@@ -264,6 +291,11 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     player: { mode, auto },
   } = playback;
   const { timeline, frame, waiting, review } = playback;
+  const priorities = useMemo(
+    () =>
+      active ? priorityIds(active, frame?.visited ?? 0).map((id) => stops[id]) : scenario?.priority,
+    [active, frame?.visited, stops, scenario],
+  );
   const nextId = frame?.leg?.stop ?? 0;
   const detailIndex = modal?.kind === 'details' ? modal.index : 0;
   const assignedBatch =
@@ -358,7 +390,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       : undefined;
   const eligible = useMemo(
     () =>
-      snapshot && picking && picking.kind !== 'new'
+      snapshot && picking
         ? upcomingRoads(snapshot)
             .filter((r) => !(picking.kind === 'traffic' && r.slowed))
             .map((r) => r.road)
@@ -368,8 +400,6 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   function selectPoint({ lat, lng }: { lat: number; lng: number }) {
     if (partner && !picking) return;
     if (!picking) return open({ kind: 'new', point: { name: '', lat, lng } });
-    if (picking.kind === 'new')
-      return open({ kind: 'inject', selected: { ...picking, point: [lat, lng] } });
     const road = closestRoad(geo, eligible ?? [], [lat, lng]);
     if (road === undefined) return fail('Click closer to a highlighted road.');
     open({ kind: 'inject', selected: { kind: picking.kind, road } });
@@ -412,7 +442,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     if (window.innerWidth <= 800)
       document.querySelector('.canvas')?.scrollIntoView({ block: 'start' });
   }
-  const impact = scenario?.changes.reduce((sum, c) => sum + c.seconds, 0) ?? 0;
+  const changes = scenario?.changes ?? active?.requests;
+  const impact = changes?.reduce((sum, c) => sum + c.seconds, 0) ?? 0;
 
   const journey = useMemo(
     () =>
@@ -497,7 +528,11 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         setData(command.trip);
         place(false);
       }
-      if (command.action !== 'confirm' && command.action !== 'beginRound')
+      if (
+        command.action !== 'confirm' &&
+        command.action !== 'beginRound' &&
+        command.action !== 'priority'
+      )
         playback.reset(partner ? 'optimized' : 'original');
       highlight(null);
       collapse(false);
@@ -510,11 +545,39 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       working(false);
     }
   }
+  async function availability(command: import('./matching.ts').Availability, success = '') {
+    if (busy) return;
+    working(true);
+    fail('');
+    try {
+      if (command.action === 'online') {
+        await matching.save(command.rider);
+        playback.reset('optimized');
+        close();
+        collapse(false);
+        window.scrollTo(0, 0);
+      } else await matching.availability(command);
+      notify(success);
+    } catch (error) {
+      if (modal) fail(message(error));
+      else notify(message(error));
+    } finally {
+      working(false);
+    }
+  }
   function publish(trip: Trip) {
     return operate(
       { action: 'publish', previous: pool?.id ?? null, trip },
       'Packages are now available to riders.',
     );
+  }
+  function importCSV() {
+    open({
+      kind: 'import',
+      append: !!pool && hasActive(pool),
+      poolId: pool?.id,
+      count: pool?.trip.stops.length,
+    });
   }
   function accept() {
     if (!pool || !offer || !profile || !route) return;
@@ -544,6 +607,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         {
           action: 'confirm',
           batch: active.id,
+          version: active.requests?.length ?? 0,
           stop: nextId,
           visit: visited,
           outcome,
@@ -573,10 +637,22 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           'Packages returned to the delivery pool.',
         );
       if (modal.kind === 'start' && job && base)
-        return operate({ action: 'start', batch: job.id }, 'Delivery run started.');
+        return operate(
+          { action: 'start', batch: job.id, first: num('first') || undefined },
+          'Delivery run started.',
+        );
       if (modal.kind === 'import') {
         const rows = await parseCSV(f.get('stops'), 51);
         const trip = { ...draft, stops: toStops(rows) };
+        if (modal.append && modal.poolId && modal.count) {
+          if (missingWeights(trip.stops)) throw Error('Include a weight for each incoming parcel.');
+          return operate(
+            { action: 'append', pool: modal.poolId, count: modal.count, trip },
+            'New packages are available to other riders.',
+          );
+        }
+        if ((modal.poolId ?? null) !== (pool?.id ?? null))
+          throw Error('The pool changed. Reopen the import.');
         if (missingWeights(trip.stops)) {
           if (pool) throw Error('Include weight_kg for each package to replace the pool.');
           return commit(trip, 'original');
@@ -733,11 +809,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             </button>
           )}
           {!partner && (
-            <button
-              className="outline"
-              onClick={() => open({ kind: 'import' })}
-              aria-label="Import CSV"
-            >
+            <button className="outline" onClick={() => importCSV()} aria-label="Import CSV">
               <Upload />
               <span>Import CSV</span>
             </button>
@@ -790,7 +862,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                       ? 'My deliveries'
                       : offer
                         ? 'Suggested'
-                        : 'Available'
+                        : held
+                          ? 'In review'
+                          : 'Available'
                     : 'Packages'}{' '}
                   <em>{count}</em>
                 </h1>
@@ -885,9 +959,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                           {!s.index && pos ? (returns ? 'Return to hub' : 'End of route') : s.name}
                         </strong>
                         <small>
-                          {scenario?.priority.includes(stops[s.index]) &&
+                          {priorities?.includes(stops[s.index]) &&
                           s.position > visited &&
-                          s.state === 'Pending' ? (
+                          (s.state === 'Pending' || s.state === 'Reattempt') ? (
                             <b className="urgent">Urgent · </b>
                           ) : null}
                           {!!s.index &&
@@ -1022,7 +1096,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     {profile ? 'Change vehicle' : 'Vehicle settings'} <ArrowRight />
                   </button>
                   <p>
-                    {remaining.length} available in the pool
+                    {held
+                      ? 'Waiting for a one-trip decision'
+                      : remaining.length + ' available to you'}
                     {offer ? ' · ' + offer.ids.length + ' suggested' : ''}
                   </p>
                 </>
@@ -1047,7 +1123,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   select={edit}
                   add={selectPoint}
                   disruptions={scenario?.disruptions}
-                  priority={scenario?.priority}
+                  priority={priorities}
                   eligible={eligible}
                   adding={adding || !!picking}
                 />
@@ -1057,11 +1133,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     onClick={() => open({ kind: 'inject', selected: picking })}
                   >
                     <MapPin />
-                    {problem ||
-                      (picking.kind === 'new'
-                        ? 'Choose a delivery location'
-                        : 'Choose a highlighted road')}{' '}
-                    <X />
+                    {problem || 'Choose a highlighted road'} <X />
                   </button>
                 ) : (
                   <>
@@ -1102,7 +1174,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                             ? 'Optimized route'
                             : offer
                               ? 'Batch preview'
-                              : 'Available stops'}
+                              : held
+                                ? 'One-trip offers'
+                                : 'Available stops'}
                         <span>·</span>
                         {start}
                       </div>
@@ -1163,7 +1237,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               {!adding && !picking && !partner && (
                 <WarehousePanel
                   pool={pool}
-                  upload={() => open({ kind: 'import' })}
+                  readyRiders={matching.ready}
+                  upload={() => importCSV()}
                   publish={() => publish(draft)}
                   details={() => open({ kind: 'activity' })}
                   ready={!!route && !!count && !missing && !busy}
@@ -1176,15 +1251,34 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   profile={profile}
                   offer={offer}
                   choose={() => open({ kind: 'vehicle' })}
+                  plan={
+                    profile &&
+                    matching.match &&
+                    !matching.match.single &&
+                    remaining.length &&
+                    (!offer || remaining.length > offer.ids.length)
+                      ? () => open({ kind: 'trips' })
+                      : undefined
+                  }
                   accept={accept}
                   disabled={!route || busy || !!matching.offline}
-                  reject={() => {
-                    matching.reject();
-                    notify('Batch rejected. Packages are still available to other riders.');
-                  }}
+                  reject={() =>
+                    pool &&
+                    offer &&
+                    availability(
+                      { action: 'decline', pool: pool.id, ids: offer.ids },
+                      'Batch declined. We’ll check for other matches.',
+                    )
+                  }
                   available={remaining.length}
-                  canRetry={matching.canRetry}
-                  retry={matching.clear}
+                  match={matching.match}
+                  toggle={() =>
+                    profile &&
+                    availability(
+                      matching.match ? { action: 'offline' } : { action: 'online', rider: profile },
+                    )
+                  }
+                  retry={() => availability({ action: 'review' })}
                 />
               )}
               {active && frame && (
@@ -1192,10 +1286,14 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   job={active}
                   frame={frame}
                   report={showReport}
+                  priority={() => open({ kind: 'priority' })}
                   confirm={askForConfirmation}
                   playback={playback}
                   startMinutes={startMinutes}
+                  moreTrips={!!active.planned && !!matching.match && remaining.length > 0}
                   another={() => {
+                    if (active.planned && matching.match && remaining.length && profile)
+                      open({ kind: 'trips' });
                     matching.another();
                     playback.reset('optimized');
                   }}
@@ -1221,7 +1319,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   <div>
                     <span>
                       <Package />
-                      Available
+                      {held ? 'In pool' : 'Available'}
                     </span>
                     <b>{stats.available}</b>
                   </div>
@@ -1292,14 +1390,22 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     </div>
                   ) : (
                     <button
-                      title={scenario ? 'Event history' : 'Compare algorithms'}
-                      className={scenario && impact > 0.5 ? 'delayed' : undefined}
-                      onClick={() => open({ kind: scenario ? 'history' : 'compare' })}
+                      title={
+                        scenario
+                          ? 'Event history'
+                          : changes
+                            ? 'Priority history'
+                            : 'Compare algorithms'
+                      }
+                      className={changes && impact > 0.5 ? 'delayed' : undefined}
+                      onClick={() =>
+                        open({ kind: scenario ? 'history' : changes ? 'priority' : 'compare' })
+                      }
                       disabled={!route}
                     >
                       <span>
-                        {scenario ? <Clock3 /> : <TrendingDown />}
-                        {scenario
+                        {changes ? <Clock3 /> : <TrendingDown />}
+                        {changes
                           ? 'Trip time change'
                           : optimized
                             ? timeline?.attempts.length
@@ -1308,7 +1414,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                             : 'Possible saving'}
                       </span>
                       <b>
-                        {scenario ? timeDelta(impact) : savedPct.toFixed(1) + '%'} <ArrowUpRight />
+                        {changes ? timeDelta(impact) : savedPct.toFixed(1) + '%'} <ArrowUpRight />
                       </b>
                     </button>
                   )}
@@ -1329,12 +1435,78 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   : nextId
                     ? 'Confirm delivery'
                     : 'Confirm depot return'
-              : headings[modal.kind]
+              : modal.kind === 'import' && modal.append
+                ? 'New warehouse arrivals'
+                : headings[modal.kind]
           }
           close={() => {
             if (!busy) close();
           }}
         >
+          {modal.kind === 'trips' && (!matching.match || !remaining.length || job) && (
+            <>
+              <p>
+                {matching.match?.held.length
+                  ? 'An available rider can take this batch in one trip. Split trips will reopen if all eligible riders decline or become unavailable.'
+                  : 'Availability changed. Review the latest offers.'}
+              </p>
+              <button className="primary planAction" onClick={close}>
+                Back to matching
+              </button>
+            </>
+          )}
+          {modal.kind === 'trips' &&
+            pool &&
+            profile &&
+            !job &&
+            matching.match &&
+            remaining.length > 0 && (
+              <TripPlanner
+                firstTrip={1 + matching.owned.filter((b) => b.planned && complete(b)).length}
+                geo={geo}
+                pool={pool}
+                rider={profile}
+                remaining={remaining}
+                busy={busy}
+                changeVehicle={() => open({ kind: 'vehicle' })}
+                accept={(plan) => {
+                  const { name, vehicle, speed, efficiency, price } = profile;
+                  operate(
+                    {
+                      action: 'accept',
+                      pool: pool.id,
+                      rider: { name, vehicle, speed, efficiency, price },
+                      ids: plan.trips[0].ids,
+                      planned: true,
+                      basis: plan.basis,
+                    },
+                    'Trip reserved. Only these packages are assigned to you.',
+                  );
+                }}
+              />
+            )}
+          {modal.kind === 'priority' && active && frame && (
+            <PriorityForm
+              job={active}
+              playback={playback}
+              start={startMinutes}
+              busy={busy}
+              apply={(stop) =>
+                operate(
+                  {
+                    action: 'priority',
+                    batch: active.id,
+                    stop,
+                    visit: visited,
+                    version: active.requests?.length ?? 0,
+                    elapsed: playback.player.elapsed,
+                    waiting: waitingSeconds(playback.player),
+                  },
+                  stops[stop].name + ' moved to the next stop.',
+                )
+              }
+            />
+          )}
           {modal.kind === 'activity' && pool && <Activity pool={pool} />}
           {modal.kind === 'release' && job && (
             <form onSubmit={submit}>
@@ -1349,8 +1521,8 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           {modal.kind === 'riders' && (
             <>
               <p>
-                Choose a rider saved in this browser or create a new rider profile. Each rider can
-                reserve one batch at a time.
+                Switching profiles keeps checked-in riders available. Choose Go offline on a rider’s
+                matching panel to stop receiving offers.
               </p>
               {matching.profiles.map((p) => (
                 <button
@@ -1387,14 +1559,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             <VehicleForm
               trip={pool?.trip ?? draft}
               rider={profile}
-              save={(rider) => {
-                matching.save(rider);
-                playback.reset('optimized');
-                close();
-                collapse(false);
-                notify('');
-                window.scrollTo(0, 0);
-              }}
+              save={(rider) => availability({ action: 'online', rider })}
             />
           )}
           {modal.kind === 'start' && job && (
@@ -1407,6 +1572,20 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 optimizes reattempts after every round. Return undelivered packages to the
                 warehouse.
               </p>
+              {base && count > 1 && (
+                <label className="beforeDeparture">
+                  Customer priority
+                  <select name="first">
+                    <option value="">No request · use optimized order</option>
+                    {base.optimized.order.filter(Boolean).map((id) => (
+                      <option value={id} key={id}>
+                        {data.stops[id].name} · {kg(data.stops[id].weight_kg!)} · #{id}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Optional. Choose an existing package to deliver first.</small>
+                </label>
+              )}
               <div className="foot">
                 <button className="primary" disabled={busy}>
                   Start optimized route
@@ -1448,7 +1627,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             />
           )}
           {modal.kind === 'report' && timeline && (
-            <TripReport timeline={timeline} preview={!active} />
+            <>
+              <TripReport timeline={timeline} preview={!active} />
+              {active && <RiderSummary batches={matching.owned} />}
+            </>
           )}
           {modal.kind === 'details' && stops[modal.index] && (
             <>
@@ -1545,11 +1727,14 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               ) : modal.kind === 'import' ? (
                 <>
                   <p>
-                    Use 0 kg for the first row (depot) and a positive weight for each of up to 50
-                    deliveries. Import opens the pool automatically. Riders choose their vehicles
-                    and get nearby batches.
+                    {modal.append
+                      ? 'Upload only the new packages with the same depot in row one. These packages will be offered to other riders in a separate batch. Accepted batches stay unchanged.'
+                      : 'Use 0 kg for the first row (depot) and a positive weight for each of up to 50 deliveries. Import opens the pool automatically.'}
                   </p>
-                  {pool && (
+                  {modal.append && (
+                    <small>{51 - modal.count!} package slots left in this pool</small>
+                  )}
+                  {pool && !modal.append && (
                     <p className="error">
                       {hasActive(pool)
                         ? 'Finish or release active batches before importing a new pool.'
@@ -1628,13 +1813,20 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 )}
                 <button
                   className="primary"
-                  disabled={busy || (modal.kind === 'import' && !!pool && hasActive(pool))}
+                  disabled={
+                    busy ||
+                    (modal.kind === 'import' &&
+                      !!pool &&
+                      (modal.append ? modal.count === 51 : hasActive(pool)))
+                  }
                 >
                   <Check />
                   {modal.kind === 'import'
-                    ? pool
-                      ? 'Replace pool'
-                      : 'Import packages'
+                    ? modal.append
+                      ? 'Add to pool'
+                      : pool
+                        ? 'Replace pool'
+                        : 'Import packages'
                     : modal.kind === 'new'
                       ? 'Add delivery'
                       : 'Save changes'}

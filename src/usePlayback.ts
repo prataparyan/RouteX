@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Route, RouteMode, RouteResult, StreetData } from '../shared.ts';
 import type { Scenario } from './dispatch.ts';
+import { deliveryRoute } from './priority.ts';
 import { history, needsDepot } from './manifest.ts';
 import { appendVisit, extendRoute, type Outcome, type Attempt } from './attempts.ts';
 import { pendingRound, planRound, startRound, roundComplete } from './rounds.ts';
@@ -60,7 +61,7 @@ export function usePlayback(
   const live = useMemo(() => {
     if (!active?.order || !result) return;
     const loop = needsDepot(active);
-    const route = extendRoute(result.optimized, active.order, loop, active.tail);
+    const route = deliveryRoute(active, result.optimized);
     const timeline = makeTimeline(
       route,
       geo.points,
@@ -94,15 +95,28 @@ export function usePlayback(
   useEffect(() => {
     if (!runId || !live) return;
     const saved = checkpoint(runId);
+    const floor = active?.requests?.[0]?.at ?? 0;
+    const resume =
+      saved && saved.visited === recorded && saved.elapsed >= floor
+        ? saved
+        : floor
+          ? {
+              visited: recorded,
+              elapsed: floor,
+              phase: 'playing' as const,
+              rate: saved?.rate ?? rate,
+            }
+          : saved;
     set((old) => {
       if (
         old.batchId === runId &&
         old.visited === recorded &&
+        old.elapsed >= floor &&
         (old.phase === 'round') === reviewing &&
         (!returned || old.phase === 'finished')
       )
         return old;
-      return deliveryPlayer(live.timeline, runId, recorded, returned, old.rate, saved);
+      return deliveryPlayer(live.timeline, runId, recorded, returned, old.rate, resume);
     });
   }, [runId, recorded, returned, live, batchId, reviewing]);
   const second = Math.floor(elapsed);
@@ -222,6 +236,7 @@ export function usePlayback(
         if (value && geometry) {
           const saved = JSON.parse(geometry);
           const event = saved.scenario;
+          if (event?.cargo?.pickups?.length) throw Error('Expired preview');
           const route = saved.route ?? event?.result.optimized;
           const data = event?.trip ?? trip;
           const restored =

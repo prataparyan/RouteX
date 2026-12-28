@@ -1,8 +1,8 @@
 # RouteX
 
-RouteX plans and simulates last-mile deliveries. A warehouse manager uploads a CSV of destinations and package weights. Riders choose a vehicle, review nearby batches that fit its capacity, and accept or reject a suggestion. After every package gets a first attempt, RouteX plans a new route from the rider’s current position for any customer who needs another visit.
+RouteX plans and simulates last-mile deliveries. A warehouse manager uploads a CSV of destinations and package weights. Riders choose a vehicle and accept or reject a nearby batch. RouteX gives priority to riders who can carry a whole batch in one trip. When nobody available can take it whole, a rider can plan several trips together. After every package gets a first attempt, RouteX plans a new route from the rider’s current position for any customer who needs another visit.
 
-[Run locally](#run-locally) · [Workflow diagram](docs/workflow.svg) · [Match deliveries](#match-deliveries) · [Try a reattempt round](#try-a-reattempt-round) · [Compare routes](#try-the-simulation) · [Inject an event](#replan-a-trip-in-progress) · [Explore the solver](#how-the-solver-works) · [Run the tests](#tests-and-benchmarks)
+[Run locally](#run-locally) · [Workflow diagram](docs/workflow.svg) · [Match deliveries](#match-deliveries) · [Plan multiple trips](#plan-multiple-trips) · [Customer priority](#customer-priority) · [Try a reattempt round](#try-a-reattempt-round) · [Compare routes](#try-the-simulation) · [Inject an event](#replan-a-trip-in-progress) · [Explore the solver](#how-the-solver-works) · [Run the tests](#tests-and-benchmarks)
 
 ![RouteX showing the van, completed stops and live estimates during Auto Compare](docs/preview.png)
 
@@ -35,13 +35,55 @@ Vite reloads client changes during development. Node runs the server and scripts
 ## Match deliveries
 
 1. Choose **Warehouse manager → Import CSV → Import packages**. A valid weighted CSV immediately opens a shared pool. To try the bundled 100 kg sample, choose **Use displayed packages** on the initial screen. The manager never needs to select a rider.
-2. Open **Delivery partner → Select vehicle**. Enter a rider name, choose a vehicle, check its available capacity in kg and select **Find my batch**. A motorcycle with 50 kg free gets five nearby packages weighing 50 kg on a fresh sample pool.
-3. Review the proposed stops, road distance, ETA and weight. **Reject** skips that exact combination for this rider in this tab. Other riders can still claim those packages. **Review rejected batches** resets the list when alternatives run out. **Accept batch** reserves the entire group. Until departure, **Release batch** puts those packages back.
+2. Open **Delivery partner → Select vehicle**. Enter a rider name, choose a vehicle, check its available capacity in kg and select **Find my batch**. This puts the rider online. If this is the only rider on a fresh sample pool, a motorcycle with 50 kg free gets five nearby packages weighing 50 kg.
+3. Review the proposed stops, road distance, ETA and weight. **Reject** skips that exact combination for this rider while they stay online. Other eligible riders can still claim those packages. **Review rejected batches** resets the list when alternatives run out. **Accept batch** reserves the entire group. Until departure, **Release batch** puts those packages back.
 4. Use **Switch rider → New rider** to try another vehicle against the remaining pool. Open a second tab to keep the warehouse dashboard visible. Availability and handovers refresh automatically.
 5. Choose **Start deliveries** to follow the optimized route. Every address opens a handover prompt, even at 120×. Closing it leaves the vehicle stationary and the clock running. Use **Confirm delivery** to reopen it.
 6. The delivery dashboard shows pending packages, retries and parcels to return. Select that row to see attempt history. The warehouse manager can open **Batch activity** or select an individual package to inspect attempts, timestamps and reasons.
 
 ![Nearby motorcycle batch with capacity, route and accept or reject controls](docs/matching.png)
+
+### One-trip priority
+
+RouteX checks **available capacity ≥ batch weight** for each group of nearby packages. The declared space matters. A 500 kg van with only 80 kg free cannot take a 100 kg batch. Only online riders who have no unfinished batch, can receive every parcel and have not declined the group count toward this decision.
+
+Try two riders with the bundled sample.
+
+1. Select a **Motorcycle** with **35 kg** free and open **Plan multiple trips**. Leave the plan unaccepted.
+2. In a second tab, use a different rider profile and select a **Delivery van** with exactly **100 kg** free. Choose **Find my batch**. The van receives all eight packages as one offer. The motorcycle sees **One-trip priority** when it returns to matching.
+3. Choose **Reject** or **Go offline** on the van. Once the last eligible rider declines or becomes unavailable, the motorcycle can accept a smaller batch or reopen the multi-trip plan. Returning online never takes packages away from a rider who already accepted them.
+
+Switching profiles keeps checked-in riders online. A saved profile alone does not count. Use **Go offline** to stop receiving offers immediately. The browser renews availability every 20 seconds. If the tab closes or loses connection, availability expires 90 seconds after the last renewal.
+
+![A motorcycle rider can see that a van has enough space for the whole batch](docs/one-trip-priority.png)
+
+### Customer priority
+
+An accepted batch has a fixed package list. In **Start deliveries**, optionally choose an existing customer to visit first. During a saved run, select **Prioritize a customer**, choose a later delivery in the current round and tap **Deliver next**. The rider records a request received from a customer. There is no external messaging service.
+
+The [priority planner](src/priority.ts) keeps the travelled path, load and fuel already used. It finishes the current road segment or handover, visits the latest priority customer, honours earlier pending requests, then optimizes the remaining stops. A deferred parcel must wait until its retry round. Open **Priority history** to check the previous and revised arrival estimates, distance and trip time changes. Simulation events stay separate from saved requests.
+
+![A customer priority request during a saved trip](docs/priority.png)
+
+**New arrivals at the warehouse.** When a batch is reserved or on the road, **Warehouse manager → Import CSV → Add to pool** appends packages for other riders. Include the same depot coordinates and only the new rows. The pool can contain up to 50 packages total. Every row represents a separate parcel, even at the same address. Profiles with unfinished batches at intake stay ineligible for those new parcels for the rest of this pool. Another eligible rider can accept them in a separate batch. If no rider is available, they wait in the pool.
+
+### Plan multiple trips
+
+1. Start with the sample pool and only one rider online. Choose **Motorcycle** and set available capacity to **35 kg**. Choose **Find my batch → Plan multiple trips**.
+2. Expand a trip to see its road map, package weights, stop order and fuel estimate. Return to the plan to compare the combined distance, time and fuel cost. The vehicle comparison uses the smallest preset that can carry the entire load, with the same speed, traffic, condition and price per litre. It illustrates a single route across all addresses. The matching radius still applies when reserving a batch.
+3. Select **Accept trip 1**. RouteX reserves just that batch. Other riders can claim any of the remaining eligible packages. Each intermediate trip returns to the warehouse. The final trip follows the warehouse return setting.
+4. Complete the deliveries and confirm warehouse return. **Review remaining trips** recalculates the plan from the packages still available to you. After two completed trips, the report includes combined totals for this rider in the current pool. Older trips saved without totals are omitted.
+
+| Sample with eight packages weighing 100 kg | Trips | Driving distance |
+| --- | ---: | ---: |
+| Accept the highest-ranked batch each time | 4 | 16.77 km |
+| Plan trips together | 3 | 14.20 km |
+
+This example saves one trip and 2.57 km (15.3%) with clear traffic, successful first attempts and a return to the hub after every trip. At 50 kg, both strategies take two trips and 11.15 km. Estimates include the configured time per drop and exclude warehouse loading delays.
+
+![Multi-trip plan comparing routes and vehicle capacity](docs/multi-trip.png)
+
+The [planner](planner.ts) first minimizes trip count, then total road distance. It keeps each package intact and applies the same 1.5 km neighbourhood rule as batch matching. Parcels heavier than the available capacity remain in the pool. The C++ solver supplies a directed distance matrix using Dijkstra. For up to 12 eligible packages, Held–Karp computes the cost of each feasible subset, then a second dynamic program partitions those subsets into trips. Its time bound is O(3ⁿ + n² 2ⁿ) after shortest paths. For larger sets, best-fit decreasing and the existing matcher seed a bounded search with relocations and swaps. The planner compares its candidate against sequential matching using actual road routes. The interface labels these results as heuristic.
 
 ### Delivery outcomes and optimized reattempts
 
@@ -93,7 +135,9 @@ Reloading the same tab restores the trip clock, current round, review or handove
 
 ### How matching works
 
-The [matcher](src/matching.ts) removes claimed and delivered rows. Each eligible delivery is tried as a centre. The matcher visits neighbours within 1.5 km of the centre in increasing straight-line distance and adds whole packages that still fit. It skips oversized packages and uses the CSV row index to distinguish repeated names and coordinates.
+The [fleet matcher](fleet.ts) first groups unclaimed packages by location, before applying any rider’s capacity. It selects the highest-ranked neighbourhood, removes those rows and repeats until each package belongs to one group. A rider with room for a whole group gets that offer first. If another eligible rider can take it whole, those packages stay out of smaller riders’ suggestions and trip plans. Other neighbourhoods remain open.
+
+The [matcher](src/matching.ts) uses the combined remaining weight as the capacity when forming neighbourhoods and the rider’s available capacity when suggesting smaller batches. Each eligible delivery is tried as a centre. The matcher visits neighbours within 1.5 km of the centre in increasing straight-line distance and adds whole packages that still fit. It skips oversized packages and uses the CSV row index to distinguish repeated names and coordinates.
 
 For each distinct package set, the score combines capacity use (55%), share of eligible stops (30%) and compactness (15%). Compactness falls linearly from one to zero as the farthest included stop approaches the radius. These are adjustable heuristic choices. The existing road solver then finds the driving path and stop order for the suggested batch. The radius measures proximity between delivery addresses, independent of rider GPS.
 
@@ -103,7 +147,7 @@ For preset vehicles, available capacity may be set below the preset limit. A cus
 
 ### Shared state and reservations
 
-The [pool API](pool.ts) serves the current manifest at `GET /api/pool`. Posting a publish, accept, release, start, confirm or `beginRound` operation updates a SQLite snapshot. Acceptance recalculates eligible groups inside a write transaction. If two riders request overlapping packages, one reservation wins and the other receives HTTP 409. Previewing and rejecting do not reserve any rows. Completion updates survive server restarts.
+The [pool API](pool.ts) serves the current manifest and rider-specific offers at `GET /api/pool`. `POST /api/availability` records rider check-ins, renewals, departures and decisions separately from the manifest. `POST /api/trips` previews a multi-trip plan without reserving any packages. Posting a publish, append, accept, release, start, priority, confirm or `beginRound` operation to `/api/pool` updates a SQLite snapshot. The server computes plans outside the write transaction and rechecks package availability and one-trip priority inside the transaction before reserving the batch. A smaller rider cannot use an old preview to bypass a newly available vehicle. If two riders request overlapping packages, one reservation wins and the other receives HTTP 409. Previewing and rejecting do not reserve any rows. Completion updates survive server restarts.
 
 The local server stores one pool in `routex.sqlite` next to the project. Set `ROUTEX_DB` to choose a different database file. The warehouse can replace a pool only once all reservations are released or completed. Replacement clears its outstanding packages and history. Legacy browser assignments remain separate from the shared pool.
 
@@ -184,7 +228,6 @@ In the run below, Double Road moved from **09:42 to 09:25**. Serving that custom
 | Event | Effect on the simulation |
 | --- | --- |
 | Prioritize a customer | Send the driver to an existing pending stop next. The newest request goes first, followed by earlier urgent requests. |
-| Add urgent delivery | Enter a weight and destination. The pickup happens at the current position if the vehicle has room. Earlier fuel use stays fixed. |
 | Cancel delivery | Skip a pending stop. The package stays on board until the vehicle returns to the depot. |
 | Block a road | Close the selected upcoming section in both directions. Red dashes mark the closure. |
 | Introduce traffic | Increase congestion on an upcoming section. The worse of local and background traffic applies once. The solver can choose a faster detour. |
@@ -195,7 +238,7 @@ For a closure or traffic event, choose an upcoming road from the list or select 
 <details>
 <summary>View the event picker and history for a trip with several changes</summary>
 
-![The six event options in RouteX](docs/events.png)
+![The five event options in RouteX](docs/events.png)
 
 ![Event history showing successive trip time and distance changes](docs/history.png)
 
@@ -255,7 +298,7 @@ For a live update, include an optional `dispatch` object with `origin` (a connec
 
 Run `npm test` for the automated tests and `npm run benchmark` to reproduce the sample and seeded trials. The [GitHub Actions workflow](.github/workflows/check.yml) runs the test suite and production build on pushes and pull requests.
 
-The [round tests](test/rounds.test.ts) cover exact and heuristic reattempts, different start and depot vertices, restart timing, payload and per-round totals. The [handover tests](test/handover.test.ts) cover high-speed playback, same-address packages, pending stops on reload, real-time waits at 120×, unsuccessful handovers, depot returns and preview isolation. The [matching and pool tests](test/pool.test.ts) verify nearby grouping, multiple riders, duplicate destinations, capacity enforcement, concurrent claims, stale visit rejection, reattempt round transitions, mandatory warehouse returns, release, second trips and restart recovery. The [manifest tests](test/manifest.test.ts) cover CSV validation, assignment isolation, vehicle limits, load changes, order enforcement, congestion and fuel across pickups and cancellations. The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
+The [fleet tests](test/fleet.test.ts) cover exact capacity, a one-gram shortfall, nearby groups, declined offers, busy riders, exclusions and expiry. The [trip planning tests](test/planner.test.ts) cover exact grouping, the 50-package heuristic, oversized parcels, one-way final trips and saved priorities during reattempts. The [round tests](test/rounds.test.ts) cover exact and heuristic reattempts, different start and depot vertices, restart timing, payload and per-round totals. The [handover tests](test/handover.test.ts) cover high-speed playback, same-address packages, pending stops on reload, real-time waits at 120×, unsuccessful handovers, depot returns and preview isolation. The [matching and pool tests](test/pool.test.ts) verify nearby grouping, multiple riders, duplicate destinations, capacity enforcement, concurrent claims, stale visit rejection, reattempt round transitions, mandatory warehouse returns, release, second trips and restart recovery. The [manifest tests](test/manifest.test.ts) cover CSV validation, assignment isolation, vehicle limits, load changes, order enforcement, congestion and fuel across priority changes and cancellations. The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
 
 With the included eight delivery points, the sample input order produces a 55.9% distance reduction. Across 15 seeded permutations of those same points the median reduction is 43.6%. This measures sensitivity to visit order on one local network. It cannot establish savings across a fleet. Benchmark timings include snapping, native process startup, graph transfer and decoding.
 

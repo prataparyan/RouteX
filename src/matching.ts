@@ -21,6 +21,7 @@ export interface Batch extends Assignment {
   id: string;
   // Each id indexes the uploaded manifest. Delivery order indexes the smaller batch.
   ids: number[];
+  planned?: boolean;
 }
 export interface Pool {
   id: string;
@@ -28,17 +29,50 @@ export interface Pool {
   trip: Trip;
   batches: Batch[];
 }
+export interface MatchStatus {
+  ids: number[];
+  offer?: Offer;
+  single: boolean;
+  held: { weight: number; vehicle: string; capacity: number; ids: number[] }[];
+  canReview: boolean;
+}
+export type Availability =
+  | { action: 'online'; rider: Rider }
+  | { action: 'offline' | 'review' | 'pulse' }
+  | { action: 'decline'; pool: string; ids: number[] };
 export interface PoolView {
+  match?: MatchStatus;
+  ready?: number;
   pool: Pool | null;
   mine?: string;
+  owned?: string[];
+  excluded?: number[];
 }
 export type Command =
   | { action: 'publish'; previous: string | null; trip: Trip }
-  | { action: 'accept'; pool: string; ids: number[]; rider: Rider }
-  | { action: 'release' | 'start'; batch: string }
+  | { action: 'append'; pool: string; count: number; trip: Trip }
+  | {
+      action: 'accept';
+      pool: string;
+      ids: number[];
+      rider: Rider;
+      planned?: boolean;
+      basis?: string;
+    }
+  | { action: 'release' | 'start'; batch: string; first?: number }
+  | {
+      action: 'priority';
+      batch: string;
+      stop: number;
+      elapsed: number;
+      waiting?: number;
+      visit: number;
+      version: number;
+    }
   | { action: 'beginRound'; batch: string; visit: number }
   | {
       action: 'confirm';
+      version?: number;
       batch: string;
       stop: number;
       visit: number;
@@ -83,10 +117,10 @@ export interface Offer {
   span: number;
   score: number;
 }
-export function suggestions(pool: Pool, capacity: number): Offer[] {
+export function suggestions(pool: Pool, capacity: number, candidates = available(pool)): Offer[] {
   if (!Number.isFinite(capacity) || capacity <= 0) return [];
   const stops = pool.trip.stops;
-  const eligible = available(pool).filter((id) => stops[id].weight_kg! <= capacity);
+  const eligible = candidates.filter((id) => stops[id].weight_kg! <= capacity);
   const offers = new Map<string, Offer>();
   // Every eligible address is tried as a centre. An overweight neighbour is skipped,
   // so one heavy parcel never blocks smaller ones in the same neighbourhood.
@@ -135,5 +169,33 @@ export function poolTotals(pool: Pool) {
     total,
     claimed: total - ids.length - delivered - returned,
     weight: totalLoad([pool.trip.stops[0], ...ids.map((i) => pool.trip.stops[i])]),
+  };
+}
+
+export interface TripEstimate {
+  ids: number[];
+  order: number[];
+  loop: boolean;
+  path: number[];
+  pins: number[];
+  weight: number;
+  meters: number;
+  seconds: number;
+  liters: number;
+  cost: number;
+}
+export interface TripPlan {
+  basis: string;
+  exact: boolean;
+  trips: TripEstimate[];
+  skipped: number[];
+  baseline: { meters: number; count: number };
+  alternative?: {
+    name: string;
+    capacity: number;
+    meters: number;
+    count: number;
+    cost: number;
+    seconds: number;
   };
 }

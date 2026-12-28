@@ -9,7 +9,6 @@ export type Rate = (typeof rates)[number];
 
 interface Cargo {
   initial: number;
-  pickups: { distance: number; raw: number; kg: number }[];
 }
 interface FuelSegment {
   start: number;
@@ -28,7 +27,7 @@ export function makeTimeline(
   points: Point[],
   trip: Trip,
   holds: Hold[] = [],
-  cargo: Cargo = { initial: totalLoad(trip.stops), pickups: [] },
+  cargo: Cargo = { initial: totalLoad(trip.stops) },
   attempts: Attempt[] = [],
   returnWait = 0,
   rounds: RetryRound[] = [],
@@ -45,9 +44,8 @@ export function makeTimeline(
   const speed = drivingSpeed(trip);
   let liters = 0,
     unloaded = 0,
-    pickup = 0,
     onBoard = cargo.initial;
-  // Split an edge at each pickup so a new package never changes fuel already spent.
+
   function drive(end: number, factor = 1) {
     if (end <= distance) return;
     const efficiency = mileage(trip, onBoard, factor);
@@ -73,11 +71,7 @@ export function makeTimeline(
     for (const [j, edge] of costs.entries()) {
       const end = distance + edge.meters;
       const factor = edge.fuelFactor;
-      while (pickup < cargo.pickups.length && cargo.pickups[pickup].distance <= end) {
-        const item = cargo.pickups[pickup++];
-        drive(item.distance, factor);
-        onBoard = roundKg(onBoard + item.kg);
-      }
+
       drive(end, factor);
       weight += edge.weight;
       const id = leg.path[j + 1];
@@ -211,11 +205,11 @@ export function sample(timeline: Timeline, time: number, pendingIndex?: number) 
     : serving
       ? leg.distance
       : Math.min(leg.distance, position?.distance ?? 0);
-  const picked = timeline.cargo.pickups.reduce((sum, p) => sum + (p.raw <= raw ? p.kg : 0), 0);
+
   const load =
     !leg && trip.loop
       ? 0
-      : roundKg(timeline.cargo.initial + picked - (leg?.unloadedBefore ?? timeline.unloaded));
+      : roundKg(timeline.cargo.initial - (leg?.unloadedBefore ?? timeline.unloaded));
   let lo = 0,
     hi = timeline.fuel.length;
   while (hi - lo > 1) {

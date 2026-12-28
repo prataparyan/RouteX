@@ -71,12 +71,12 @@ test('priority after three drops preserves the van and shortens the existing cus
   assert.equal(next.timeline.legs.at(-1)?.stop, 0);
   assert.equal(next.scenario!.changes[0].previousETA, target.eta);
 });
-test('a handover finishes before the new urgent stop, even across a repair', async () => {
+test('a handover finishes before an existing priority stop, even across a repair', async () => {
   const s = await begin(200);
   assert.ok(s.frame.serving);
-  const target = { ...stops[5], name: 'Urgent clinic' };
-  const next = await change(s, { kind: 'new', stop: target });
-  assert.equal(next.timeline.drops, 9);
+  const target = pending(s).at(-1)!.stop;
+  const next = await change(s, { kind: 'priority', stop: target });
+  assert.equal(next.timeline.drops, 8);
   assert.equal(next.frame.leg!.departure, s.frame.leg!.departure);
   assert.equal(pending(next)[0].stop, target);
   const broken = await change(next, { kind: 'repair', minutes: 10 });
@@ -89,16 +89,17 @@ test('a handover finishes before the new urgent stop, even across a repair', asy
   assert.equal(sample(broken.timeline, s.frame.leg!.departure + 601).delivered, 1);
 });
 test('stacked urgent requests and cancellations operate on identity and keep the saved order', async () => {
-  const s = await begin(80, 'original');
+  const duplicate = { ...stops[4] };
+  const s = await begin(80, 'original', { ...trip, stops: [...stops.slice(0, -1), duplicate] });
   const customer = pending(s)[3].stop;
   const a = await change(s, { kind: 'priority', stop: customer });
-  const duplicate = { ...customer };
-  const b = await change(a, { kind: 'new', stop: duplicate });
+
+  const b = await change(a, { kind: 'priority', stop: duplicate });
   assert.equal(pending(b)[0].stop, duplicate);
   assert.equal(pending(b)[1].stop, customer);
   const c = await change(b, { kind: 'cancel', stop: duplicate });
   assert.equal(pending(c)[0].stop, customer);
-  assert.equal(c.timeline.drops, 8);
+  assert.equal(c.timeline.drops, 7);
   assert.equal(c.scenario?.changes.length, 3);
   assert.deepEqual(s.route.order, [0, 1, 2, 3, 4, 5, 6, 7, 8, 0]);
 });
@@ -165,16 +166,14 @@ test('unreachable destinations and invalid events do not mutate the previous pla
   );
   assert.deepEqual((await plan(trip)).optimized, s.route);
 });
-test('a new urgent stop during the trip home retains all delivered stops', async () => {
-  const base = await begin();
-  const lastLeg = base.timeline.legs.at(-2)!;
-  const s = await begin(lastLeg.departure + 10);
-  assert.equal(s.frame.delivered, 8);
+test('an accepted manifest rejects new parcels and priority requests on the return leg', async () => {
+  const s = await begin((await begin()).timeline.legs.at(-2)!.departure + 10);
   assert.equal(pending(s).length, 0);
-  const next = await change(s, { kind: 'new', stop: { ...stops[2], name: 'Late request' } });
-  assert.equal(next.timeline.drops, 9);
-  assert.equal(pending(next)[0].stop.name, 'Late request');
-  assert.equal(next.timeline.ids.at(-1), base.result.snapped[0].node);
+  await assert.rejects(dispatch(s, { kind: 'priority', stop: stops[2] }, plan), /pending/);
+  await assert.rejects(
+    dispatch(s, { kind: 'new', stop: { ...stops[2] } } as unknown as Incident, plan),
+    /already in the batch/,
+  );
 });
 test('the heuristic respects a priority prefix at fleet-sized input and the drop limit', async () => {
   const large = {
@@ -190,8 +189,8 @@ test('the heuristic respects a priority prefix at fleet-sized input and the drop
   assert.equal(pending(next)[0].stop, large.stops[50]);
   assert.equal(new Set(next.route.order).size, 51);
   await assert.rejects(
-    dispatch(next, { kind: 'new', stop: { ...stops[5] } }, plan),
-    /50 deliveries/,
+    dispatch(next, { kind: 'priority', stop: { ...stops[5] } }, plan),
+    /pending/,
   );
 });
 
