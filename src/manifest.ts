@@ -1,3 +1,4 @@
+import type { RoadState } from './incidents.ts';
 import type { RetryRound } from './rounds.ts';
 import { maxAttempts, type Attempt } from './attempts.ts';
 import { traffic, type Stop, type Route } from '../shared.ts';
@@ -96,8 +97,9 @@ export function mileage(trip: Trip, load: number, roadFactor = 1) {
 export function drivingSpeed(trip: Trip) {
   return trip.speed * (trip.vehicle ? traffic[trip.vehicle.traffic].speed : 1);
 }
-export interface Assignment {
+export interface Assignment extends RoadState {
   rounds?: RetryRound[];
+  departurePlan?: { distance: number; seconds: number; cost: number };
   totals?: { meters: number; seconds: number; liters: number; cost: number };
   requests?: import('./priority.ts').PriorityChange[];
   firstLegs?: Route['legs'];

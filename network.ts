@@ -19,6 +19,7 @@ const {
   bounds: [[south, west], [north, east]],
 } = map;
 export const roadPoints = points;
+export const streetMap = map;
 const edges: string[] = [],
   out: number[][] = points.map(() => []),
   back: number[][] = points.map(() => []);
@@ -140,7 +141,10 @@ function dispatchGraph(value: unknown, count: number) {
     'Invalid background traffic.',
   );
   const base = traffic[baseline as keyof typeof traffic];
-  const rules = new Map<string, 'block' | { time: number; fuel: number }>();
+  const rules = new Map<
+    string,
+    'block' | { time: number; fuel: number; level: keyof typeof traffic }
+  >();
   for (const item of disruptions) {
     check(
       isRecord(item) &&
@@ -161,6 +165,7 @@ function dispatchGraph(value: unknown, count: number) {
       item.kind === 'block'
         ? 'block'
         : {
+            level: level as keyof typeof traffic,
             time: Math.max(1, base.speed / local.speed),
             fuel: Math.min(1, local.efficiency / base.efficiency),
           };
@@ -168,7 +173,10 @@ function dispatchGraph(value: unknown, count: number) {
     for (let j = 1; j < ids.length; j++) {
       for (const key of [ids[j - 1] + ' ' + ids[j], ids[j] + ' ' + ids[j - 1]]) {
         const prior = rules.get(key);
-        if (prior !== 'block' && (!prior || rule === 'block' || rule.time > prior.time))
+        if (
+          prior !== 'block' &&
+          (!prior || rule === 'block' || traffic[rule.level].speed < traffic[prior.level].speed)
+        )
           rules.set(key, rule);
       }
     }
@@ -214,10 +222,13 @@ export async function plan(body: unknown): Promise<RouteResult> {
   try {
     routes = JSON.parse(await solve(input));
   } catch (error) {
-    check(
-      !(live && isRecord(error) && error.code === 2),
-      'This change leaves a required road connection unreachable. Choose another road or stop. The previous route is still active.',
-    );
+    if (live && isRecord(error) && error.code === 2)
+      throw Object.assign(
+        Error(
+          'This change leaves a required road connection unreachable. Choose another road or stop. The previous route is still active.',
+        ),
+        { status: 400, code: 'UNREACHABLE' },
+      );
     throw error;
   }
   if (live) {
@@ -234,6 +245,7 @@ export async function plan(body: unknown): Promise<RouteResult> {
             meters: length,
             weight: length * (rule?.time ?? 1),
             fuelFactor: rule?.fuel,
+            localTraffic: rule?.level,
           };
         });
         leg.meters = leg.costs.reduce((sum, e) => sum + e.meters, 0);
@@ -245,3 +257,31 @@ export async function plan(body: unknown): Promise<RouteResult> {
   return { ...routes, snapped };
 }
 export const info = { nodes: points.length, connected: main.length, edges: edges.length };
+
+// If a closure disconnects the remaining tour, find the customers that
+// are still mutually accessible. This graph is local to the reporting run.
+export function disconnected(
+  origin: number,
+  stops: Stop[],
+  disruptions: import('./shared.ts').Disruption[],
+) {
+  const { rules } = dispatchGraph({ origin, priority: 0, disruptions }, stops.length);
+  function flood(start: number, graph: number[][]) {
+    const reached = new Set([start]);
+    for (const a of reached) {
+      for (const b of graph[a]) if (rules.get(a + ' ' + b) !== 'block') reached.add(b);
+    }
+    return reached;
+  }
+  const forward = flood(origin, out);
+  const depot = snap(stops[0]).node;
+  const target = forward.has(depot) ? depot : origin;
+  const inward = flood(target, back);
+  const outward = flood(target, out);
+  return stops
+    .map((stop, i) => {
+      const node = snap(stop).node;
+      return forward.has(node) && inward.has(node) && outward.has(node) ? -1 : i;
+    })
+    .filter((i) => i >= 0);
+}

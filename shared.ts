@@ -87,4 +87,5 @@ export interface EdgeCost {
   // Effective distance at normal speed. Traffic increases this, not mileage.
   weight: number;
   fuelFactor?: number;
+  localTraffic?: keyof typeof traffic;
 }

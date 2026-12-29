@@ -182,3 +182,55 @@ test('local congestion uses the worse level only, with physical distances unchan
   close(slow.weight / slow.meters, 0.7 / 0.15);
   close(slow.fuelFactor!, 0.45 / 0.85);
 });
+
+test('preview congestion can fall from severe to moderate to clear on the same road', async () => {
+  const initial = await begin();
+  const time = initial.frame.elapsed;
+  const road = upcomingRoads(initial)[0].road;
+  const edit = async (s: Snapshot, level: 'Severe' | 'Moderate' | 'Clear'): Promise<Snapshot> => {
+    const scenario = await dispatch(s, { kind: 'traffic', road, level }, plan);
+    const { timeline, result } = scenario;
+    const frame = sample(timeline, time);
+    close(frame.distance, initial.frame.distance);
+    close(frame.liters, initial.frame.liters);
+    return { scenario, result, route: result.optimized, geo, timeline, frame };
+  };
+  const severe = await edit(initial, 'Severe');
+  const eased = await edit(severe, 'Moderate');
+  assert.deepEqual(eased.scenario!.disruptions, [{ kind: 'traffic', road, level: 'Moderate' }]);
+  const cleared = await edit(eased, 'Clear');
+  assert.deepEqual(cleared.scenario!.disruptions, []);
+  assert.match(cleared.scenario!.changes[0].title, /Traffic cleared/);
+  assert.equal(cleared.scenario!.changes.length, 3);
+  const driving = sample(cleared.timeline, time + 1);
+  close(driving.efficiency, mileage(trip, driving.load));
+  close(driving.speed, trip.speed);
+});
+
+test('clearing a severe trip while driving restores full speed and load-adjusted mileage without repricing fuel', async () => {
+  const s = await begin();
+  const at = s.frame.elapsed;
+  const severe = await dispatch(s, { kind: 'traffic', level: 'Severe' }, plan);
+  const frame = sample(severe.timeline, at + 4);
+  close(frame.speed, 0.15 * trip.speed);
+  close(frame.efficiency, 0.45 * s.frame.efficiency);
+  const restored = await dispatch(
+    {
+      geo,
+      frame,
+      scenario: severe,
+      timeline: severe.timeline,
+      result: severe.result,
+      route: severe.result.optimized,
+    },
+    { kind: 'traffic', level: 'Clear' },
+    plan,
+  );
+  const next = sample(restored.timeline, at + 4);
+  close(next.liters, frame.liters);
+  close(next.distance, frame.distance);
+  close(next.speed, trip.speed);
+  close(next.efficiency, s.frame.efficiency);
+  close(sample(restored.timeline, at + 5).distance - frame.distance, trip.speed / 3.6);
+  close(sample(restored.timeline, at + 3).speed, 0.15 * trip.speed);
+});

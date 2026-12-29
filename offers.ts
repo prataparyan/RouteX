@@ -8,7 +8,8 @@ import {
   type DispatchPool,
   type VehicleEntry,
 } from './fleet.ts';
-import { complete, totalLoad } from './src/manifest.ts';
+import { runStatus } from './src/incidents.ts';
+import { complete, remainingLoad } from './src/manifest.ts';
 import {
   available,
   signature,
@@ -260,9 +261,9 @@ export function offerDesk(
         vehicle: vehicle.name,
         capacity: vehicle.availableKg!,
         online: entries.some((e) => e.id === s.owners[j.id]),
-        status: j.order ? 'On route' : 'Reserved',
-        weight: totalLoad(j.trip.stops),
-        count: j.ids.length,
+        status: runStatus(j),
+        weight: remainingLoad(j),
+        count: j.ids.length - j.confirmed.length,
       });
     }
     const unmatched = neighbourhoods(

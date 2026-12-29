@@ -1,7 +1,8 @@
 import type { Point, Route, RouteRequest, RouteResult } from '../shared.ts';
 import { history, needsDepot, type Assignment } from './manifest.ts';
 import { extendRoute } from './attempts.ts';
-import { makeTimeline, sample } from './simulation.ts';
+import { repairs, routeFloor, currentConditions } from './incidents.ts';
+import { makeTimeline, sample, type Timeline } from './simulation.ts';
 
 export interface PriorityChange {
   stop: number;
@@ -38,6 +39,99 @@ export function priorityIds(b: Assignment, locked: number) {
   ];
 }
 
+export function deliveryTimeline(b: Assignment, original: Route, points: Point[]) {
+  return makeTimeline(
+    deliveryRoute(b, original),
+    points,
+    { ...b.trip, loop: needsDepot(b) },
+    repairs(b),
+    undefined,
+    history(b),
+    b.returnWait,
+    b.rounds,
+    b.incidents,
+    b.blockedFrom,
+  );
+}
+
+// All saved route changes share one splice. Keep manifest numbers and previously
+// traversed costs, even on a return leg or in a later attempt round.
+export async function replan(
+  b: Assignment,
+  route: Route,
+  t: Timeline,
+  locked: number,
+  anchor: number,
+  serving: boolean,
+  priority: number[],
+  compute: (body: RouteRequest) => Promise<RouteResult>,
+  isolated: number[] = [],
+) {
+  const pending = currentPass(b, locked);
+  const held = pending.filter((id) => isolated.includes(id));
+  const rest = pending.filter((id) => !isolated.includes(id));
+  priority = priority.filter((id) => rest.includes(id));
+  const ids = [0, ...priority, ...rest.filter((id) => !priority.includes(id))];
+  const deferred = b.order!.slice(locked + pending.length);
+  const loop = needsDepot(b);
+  const blocked =
+    held.length > 0 || isolated.includes(0) || deferred.some((id) => isolated.includes(id));
+  const trip = b.trip;
+  const dispatch = {
+    origin: t.ids[anchor],
+    priority: priority.length,
+    disruptions: b.disruptions ?? [],
+    background: currentConditions(b).traffic,
+  };
+  const tail = (
+    await compute({
+      stops: ids.map((id) => trip.stops[id]),
+      loop: loop && !deferred.length && !blocked,
+      dispatch,
+    })
+  ).optimized;
+  const order = [
+    ...b.order!.slice(0, locked),
+    ...tail.order.filter(Boolean).map((id) => ids[id]),
+    ...held,
+    ...deferred,
+  ];
+  const legs = [...route.legs.slice(0, locked), ...tail.legs];
+  const end = tail.legs.at(-1)?.path.at(-1) ?? dispatch.origin;
+  if (!blocked && deferred.length) {
+    const retry = await compute({
+      stops: [trip.stops[0], ...deferred.map((id) => trip.stops[id])],
+      loop,
+      dispatch: { ...dispatch, origin: end, priority: deferred.length },
+    });
+    legs.push(...retry.original.legs);
+  }
+  // Preserve a slot for every outstanding parcel. These slots have no road
+  // geometry, no ETA and cannot be confirmed while disconnected.
+  const blockedFrom = blocked ? legs.length : undefined;
+  while (legs.length < order.length + Number(loop))
+    legs.push({ path: [end], meters: 0, costs: [] });
+  const leg = t.legs[locked];
+  if (!serving && anchor > leg.begin) {
+    const carry = leg.costs.slice(0, anchor - leg.begin);
+    const next = legs[locked];
+    legs[locked] = {
+      path: [...t.ids.slice(leg.begin, anchor), ...next.path],
+      costs: [...carry, ...next.costs!],
+      meters: carry.reduce((s, c) => s + c.meters, next.meters),
+    };
+  }
+  const n = trip.stops.length - 1;
+  return {
+    ...b,
+    order,
+    firstLegs: legs.slice(0, n),
+    tail: legs.slice(n),
+    blockedFrom,
+    inaccessible: blocked ? isolated : undefined,
+  };
+}
+
 export async function prioritize(
   b: Assignment,
   stop: number,
@@ -49,17 +143,20 @@ export async function prioritize(
 ) {
   const visits = history(b);
   const visit = visits.length;
-  const trip = { ...b.trip, loop: needsDepot(b) };
+
   const initial = (await compute(b.trip)).optimized;
   const route = deliveryRoute(b, initial);
-  const build = (r: Route) => makeTimeline(r, points, trip, [], undefined, visits, 0, b.rounds);
-  const t = build(route);
+  const t = deliveryTimeline(b, initial, points);
   const leg = t.legs[visit];
   const start =
     (t.legs[visit - 1]?.departure ?? 0) + (b.rounds?.find((r) => r.from === visit)?.wait ?? 0);
-  const last = b.requests?.[0];
+
   // The clock is bounded by the current leg. A handover already in progress is locked.
-  if (!leg?.stop || elapsed < Math.max(start, last?.at ?? 0) - 1e-5 || elapsed > leg.arrival + 1e-5)
+  if (
+    !leg?.stop ||
+    elapsed < Math.max(start, routeFloor(b, visit)) - 1e-5 ||
+    elapsed > leg.arrival + 1e-5
+  )
     throw Object.assign(Error('Your position changed. Refresh the route.'), { status: 409 });
   const f = sample(t, elapsed, visit);
   const serving = !beforeDeparture && f.serving;
@@ -68,49 +165,15 @@ export async function prioritize(
   if (!pending.includes(stop) || (!beforeDeparture && stop === pending[0]))
     throw Object.assign(Error('Choose a later package in this round.'), { status: 409 });
   const priority = [stop, ...priorityIds(b, locked).filter((id) => id !== stop)];
-  const ids = [0, ...priority, ...pending.filter((id) => !priority.includes(id))];
+
   const position = f.position!;
   const anchor = beforeDeparture
     ? leg.begin
     : serving
       ? leg.end
       : Math.min(leg.end, position.vertex + Number(position.ratio > 0));
-  const deferred = b.order!.slice(locked + pending.length);
-  const tail = (
-    await compute({
-      stops: ids.map((id) => trip.stops[id]),
-      loop: trip.loop && !deferred.length,
-      dispatch: { origin: t.ids[anchor], priority: priority.length, disruptions: [] },
-    })
-  ).optimized;
-  const order = [
-    ...b.order!.slice(0, locked),
-    ...tail.order.filter(Boolean).map((id) => ids[id]),
-    ...deferred,
-  ];
-  const legs = [...route.legs.slice(0, locked), ...tail.legs];
-  // Complete the current directed edge before turning. The travelled prefix
-  // retains its original edge costs so the odometer and fuel never jump.
-  if (!serving && anchor > leg.begin) {
-    const carry = leg.costs.slice(0, anchor - leg.begin);
-    const next = legs[locked];
-    legs[locked] = {
-      path: [...t.ids.slice(leg.begin, anchor), ...next.path],
-      costs: [...carry, ...next.costs!],
-      meters: carry.reduce((s, c) => s + c.meters, next.meters),
-    };
-  }
-  if (deferred.length) {
-    const retry = await compute({
-      stops: [trip.stops[0], ...deferred.map((id) => trip.stops[id])],
-      loop: trip.loop,
-      dispatch: { origin: legs.at(-1)!.path.at(-1)!, priority: deferred.length, disruptions: [] },
-    });
-    legs.push(...retry.original.legs);
-  }
-  const n = trip.stops.length - 1;
-  const next = { ...b, order, firstLegs: legs.slice(0, n), tail: legs.slice(n) };
-  const updated = build(deliveryRoute(next, initial));
+  const next = await replan(b, route, t, locked, anchor, serving, priority, compute);
+  const updated = deliveryTimeline(next, initial, points);
   const drift = serving ? waiting - (leg.departure - leg.arrival) : 0;
   const change: PriorityChange = {
     stop,

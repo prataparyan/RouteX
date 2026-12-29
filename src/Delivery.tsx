@@ -1,7 +1,11 @@
+import { IncidentHistory } from './IncidentHistory.tsx';
+import { currentConditions, repairOf, runStatus } from './incidents.ts';
 import { useOfferTime, NextOffer, type Deadline } from './Offers.tsx';
 import { useState, type FormEvent } from 'react';
 import {
   Radio,
+  TriangleAlert,
+  Wrench,
   Route,
   Zap,
   ArrowRight,
@@ -97,6 +101,8 @@ export function WarehousePanel({
 }) {
   const summary = pool && poolTotals(pool);
   const live = pool?.batches.filter((b) => !complete(b)) ?? [];
+  const repairing = live.filter((b) => !!repairOf(b)).length;
+  const affected = live.filter((b) => b.incidents?.length).length;
   return (
     <section className="panel handoff warehousePanel" aria-label="Delivery pool">
       <header>
@@ -143,6 +149,11 @@ export function WarehousePanel({
             <Radio />
             <span>
               <strong>Dispatch overview</strong>
+              {affected > 0 && (
+                <small className="incidentAlert">
+                  {affected} with incidents · {repairing} in repair
+                </small>
+              )}
               <small>
                 {Math.max(0, readyRiders - pending)} available · {pending} pending{' '}
                 {pending === 1 ? 'offer' : 'offers'}
@@ -194,9 +205,15 @@ export function Activity({ pool }: { pool: Pool }) {
             {b.partner} · {b.trip.vehicle?.name}
           </h3>
           <span>
-            {complete(b) ? 'Completed' : b.order ? 'On route' : 'Reserved'} · {b.confirmed.length}/
-            {b.ids.length} delivered · {kg(remainingLoad(b))} left
+            {complete(b) ? 'Completed' : runStatus(b)} · {b.confirmed.length}/{b.ids.length}{' '}
+            delivered · {kg(remainingLoad(b))} left
           </span>
+          {!!b.incidents?.length && (
+            <details className="batchIncidents">
+              <summary>Incident history</summary>
+              <IncidentHistory job={b} />
+            </details>
+          )}
           <AttemptHistory
             attempts={history(b)}
             stops={b.trip.stops}
@@ -688,6 +705,7 @@ export function DeliveryPanel({
   startMinutes,
   report,
   priority,
+  issue,
   moreTrips,
   deadline,
   confirm,
@@ -699,6 +717,7 @@ export function DeliveryPanel({
   startMinutes: number;
   report: () => void;
   priority: () => void;
+  issue: () => void;
   moreTrips: boolean;
   deadline: Deadline;
   confirm: () => void;
@@ -708,7 +727,8 @@ export function DeliveryPanel({
   const next = job.trip.stops[id];
   const load = frame.load;
   const done = complete(job);
-  const { player, waiting, setRate, toggle, review } = playback;
+  const { player, waiting, setRate, toggle, review, repair, downtime, stranded } = playback;
+  const status = currentConditions(job);
   const canPrioritize =
     !done && !review && currentPass(job, frame.visited + Number(frame.serving)).length > 1;
   const latest = job.requests?.[0];
@@ -720,9 +740,13 @@ export function DeliveryPanel({
         <h2>
           {done
             ? 'Batch complete'
-            : job.rounds?.length
-              ? 'Round ' + (job.rounds.length + 1)
-              : 'Delivery run'}
+            : repair
+              ? 'In repair'
+              : stranded
+                ? 'Access needed'
+                : job.rounds?.length
+                  ? 'Round ' + (job.rounds.length + 1)
+                  : 'Delivery run'}
         </h2>
         <span className="status">
           {job.confirmed.length} / {job.trip.stops.length - 1} delivered
@@ -759,6 +783,14 @@ export function DeliveryPanel({
         <span>{kg(load)} on board</span>
         <b>{frame.efficiency.toFixed(2)} km/L</b>
       </div>
+      {!done && (
+        <div className="tripSpeed">
+          <span>
+            {status.condition} · {frame.trafficLevel} traffic
+          </span>
+          <b>{(paused || waiting ? 0 : frame.speed).toFixed(1)} km/h</b>
+        </div>
+      )}
       <dl>
         <div>
           <dt>Trip clock</dt>
@@ -770,7 +802,11 @@ export function DeliveryPanel({
         </div>
         <div>
           <dt>Remaining</dt>
-          <dd>{km(Math.max(0, playback.timeline!.distance - frame.distance))}</dd>
+          <dd>
+            {job.inaccessible?.length
+              ? 'On hold'
+              : km(Math.max(0, playback.timeline!.distance - frame.distance))}
+          </dd>
         </div>
         <div>
           <dt>Fuel used</dt>
@@ -783,12 +819,21 @@ export function DeliveryPanel({
         <div>
           <dt>{done ? 'Finished' : review ? 'Status' : waiting ? 'Arrived' : 'ETA'}</dt>
           <dd>
-            {review ? 'Ready' : eta(startMinutes + (frame.leg?.arrival ?? frame.elapsed) / 60)}
+            {stranded
+              ? 'On hold'
+              : review
+                ? 'Ready'
+                : eta(startMinutes + ((frame.leg?.arrival ?? frame.elapsed) + downtime) / 60)}
           </dd>
         </div>
       </dl>
       <QueueCounts timeline={playback.timeline!} done={done} open={report} />
-      {(canPrioritize || latest) && (
+      {!!job.inaccessible?.length && (
+        <p className="incidentAlert">
+          On hold · {job.inaccessible.map((id) => job.trip.stops[id].name).join(', ')}
+        </p>
+      )}
+      {!repair && !job.inaccessible?.length && (canPrioritize || latest) && (
         <button className="routeAction" onClick={priority}>
           <Zap />
           <span>
@@ -803,7 +848,21 @@ export function DeliveryPanel({
           <ChevronRight />
         </button>
       )}
-      {done && deadline.ticket ? (
+      {!done && !waiting && !repair && (
+        <button className="routeAction issueAction" onClick={issue}>
+          <TriangleAlert />
+          <span>{stranded ? 'Manage road closures' : 'Report an issue'}</span>
+          <ChevronRight />
+        </button>
+      )}
+      {repair ? (
+        <button className="primary" onClick={issue}>
+          <Wrench />
+          View repair · {clock(downtime)}
+        </button>
+      ) : stranded ? (
+        <small>Reopen a road to continue this trip.</small>
+      ) : done && deadline.ticket ? (
         <NextOffer deadline={deadline} review={another} planned={moreTrips} />
       ) : done ? (
         <button className="outline" onClick={another}>

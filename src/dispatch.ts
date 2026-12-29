@@ -7,11 +7,16 @@ import type {
   Stop,
   StreetData,
 } from '../shared.ts';
+import { traffic } from '../shared.ts';
+import type { Vehicle } from './manifest.ts';
 import { planRound, roundComplete } from './rounds.ts';
 import { makeTimeline, type Timeline, type Frame } from './simulation.ts';
 
 export type Incident =
-  { kind: 'priority' | 'cancel'; stop: Stop } | { kind: 'repair'; minutes: number } | Disruption;
+  | { kind: 'priority' | 'cancel'; stop: Stop }
+  | { kind: 'repair'; minutes: number }
+  | { kind: 'block'; road: number }
+  | { kind: 'traffic'; road?: number; level?: Vehicle['traffic'] };
 
 export interface Change {
   title: string;
@@ -44,7 +49,7 @@ export function pending({ timeline, frame }: Snapshot) {
     .map((l) => ({ stop: timeline.trip.stops[l.stop], eta: l.arrival }));
 }
 
-export function upcomingRoads({ timeline, frame, geo, scenario }: Snapshot) {
+export function upcomingRoads({ timeline, frame, geo }: Snapshot) {
   const { ids } = timeline;
   const lookup = new Map<string, number>();
   geo.roads.forEach(([, nodes], road) => {
@@ -64,13 +69,79 @@ export function upcomingRoads({ timeline, frame, geo, scenario }: Snapshot) {
       road,
       name: roadName(geo, road),
       distance: timeline.offsets[i] - frame.distance,
-      slowed: scenario?.disruptions.some((r) => r.road === road && r.kind === 'traffic'),
     });
   }
   return choices;
 }
 export function roadName(geo: StreetData, road: number) {
   return geo.roads[road][3] || 'Local road ' + (road + 1);
+}
+
+// A faster detour may remove the very road the rider wants to edit.
+export function trafficRoads(
+  snapshot: Snapshot,
+  rules: Disruption[] = snapshot.scenario?.disruptions ?? [],
+) {
+  const reports = rules.filter((r) => r.kind === 'traffic').reverse();
+  const active = new Set(reports.map((r) => r.road));
+  return [
+    ...reports.map((r) => ({
+      road: r.road,
+      label:
+        roadName(snapshot.geo, r.road) +
+        ' · ' +
+        (r.level ?? 'Heavy') +
+        ' traffic · #' +
+        (r.road + 1),
+      level: r.level ?? ('Heavy' as const),
+    })),
+    ...upcomingRoads(snapshot)
+      .filter((r) => !active.has(r.road))
+      .map((r) => ({
+        road: r.road,
+        label: r.name + ' · ' + Math.round(r.distance) + ' m ahead',
+        level: undefined,
+      })),
+  ];
+}
+
+export function updateTraffic(
+  rules: Disruption[],
+  road: number | undefined,
+  level: Vehicle['traffic'],
+) {
+  if (road === undefined)
+    return level === 'Clear' ? rules.filter((r) => r.kind === 'block') : rules;
+  const rest = rules.filter((r) => r.kind === 'block' || r.road !== road);
+  if (level !== 'Clear') rest.push({ kind: 'traffic', road, level });
+  return rest;
+}
+
+// Turning waits for a legal junction. A traffic change can take effect
+// immediately on the untravelled fraction of the current edge.
+export function currentEdge(t: Timeline, f: Frame, geo: StreetData, rules: Disruption[]) {
+  if (f.serving || !f.position?.ratio) return;
+  const i = f.position.vertex;
+  const a = t.ids[i],
+    b = t.ids[i + 1];
+  let level: Vehicle['traffic'] = 'Clear';
+  for (const r of rules) {
+    if (r.kind !== 'traffic') continue;
+    const local = r.level ?? 'Heavy';
+    if (traffic[local].speed >= traffic[level].speed) continue;
+    const path = geo.roads[r.road][1];
+    if (
+      path.some((node, j) => (node === a && path[j + 1] === b) || (node === b && path[j + 1] === a))
+    )
+      level = local;
+  }
+  return { end: t.offsets[i + 1], level };
+}
+
+export function previewTrip(t: Timeline) {
+  const v = t.trip.vehicle;
+  const latest = t.incidents.at(-1);
+  return v && latest ? { ...t.trip, vehicle: { ...v, traffic: latest.traffic } } : t.trip;
 }
 
 function anchorIndex(t: Timeline, f: Frame) {
@@ -100,6 +171,8 @@ export async function dispatch(
   let priority = (prev?.priority ?? []).filter((stop) => queue.includes(stop));
   let disruptions = prev?.disruptions ?? [];
   let holds = t.holds;
+  let updates = t.incidents;
+  let background = updates.at(-1)?.traffic ?? trip.vehicle?.traffic ?? 'Clear';
   const cargo = t.cargo;
   let title: string, customer: Stop | undefined;
   switch (event.kind) {
@@ -116,19 +189,33 @@ export async function dispatch(
       title = 'Cancelled · ' + event.stop.name;
       break;
     case 'block':
-    case 'traffic':
-      if (
-        !upcomingRoads(s).some(
-          (r) => r.road === event.road && !(event.kind === 'traffic' && r.slowed),
-        )
-      )
+      if (!upcomingRoads(s).some((r) => r.road === event.road))
         throw Error('Choose a road that is still ahead.');
       disruptions = [...disruptions.filter((r) => r.road !== event.road), event];
-      title =
-        (event.kind === 'block' ? 'Closed' : (event.level ?? 'Heavy') + ' traffic') +
-        ' · ' +
-        roadName(geo, event.road);
+      title = 'Closed · ' + roadName(geo, event.road);
       break;
+    case 'traffic': {
+      const { road, level = 'Heavy' } = event;
+      if (road !== undefined && !trafficRoads(s).some((r) => r.road === road))
+        throw Error('Choose an upcoming road or an active traffic report.');
+      disruptions = updateTraffic(disruptions, road, level);
+      if (road === undefined) background = level;
+      updates = [
+        ...updates,
+        {
+          at: f.elapsed,
+          distance: f.distance,
+          traffic: background,
+          condition: trip.vehicle?.condition ?? 'Excellent',
+          currentEdge: currentEdge(t, f, geo, disruptions),
+        },
+      ];
+      title =
+        (level === 'Clear' ? 'Traffic cleared' : level + ' traffic') +
+        ' · ' +
+        (road === undefined ? 'Remaining trip' : roadName(geo, road));
+      break;
+    }
     case 'repair':
       if (!Number.isInteger(event.minutes) || event.minutes < 1 || event.minutes > 180)
         throw Error('Choose 1–180 minutes.');
@@ -146,7 +233,7 @@ export async function dispatch(
       origin: t.ids[anchor],
       priority: priority.length,
       disruptions,
-      background: trip.vehicle?.traffic,
+      background,
     },
   });
   if (!response.rerouted) throw Error('Restart the RouteX server to enable live routing.');
@@ -166,7 +253,15 @@ export async function dispatch(
     event.kind === 'cancel' &&
     !queue.length &&
     roundComplete([...head.slice(1), ...retries], t.attempts, t.rounds)
-      ? await planRound(trip, retries, locked, t.ids[anchor], undefined, solve, disruptions)
+      ? await planRound(
+          previewTrip(t),
+          retries,
+          locked,
+          t.ids[anchor],
+          undefined,
+          solve,
+          disruptions,
+        )
       : undefined;
   const rounds = [...t.rounds];
   if (transition) {
@@ -204,7 +299,7 @@ export async function dispatch(
           origin,
           priority: retries.length,
           disruptions,
-          background: trip.vehicle?.traffic,
+          background,
         },
       });
       legs.push(...retryPlan.original.legs);
@@ -243,6 +338,7 @@ export async function dispatch(
     attempts,
     0,
     rounds,
+    updates,
   );
   const arrival = (plan: Timeline) =>
     plan.legs.find((l) => plan.trip.stops[l.stop] === customer)?.arrival;

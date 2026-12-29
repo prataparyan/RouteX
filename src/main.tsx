@@ -1,5 +1,16 @@
+import { IncidentHistory, IncidentReport } from './IncidentHistory.tsx';
+import { currentConditions, routeVersion, type Issue } from './incidents.ts';
 import { DispatchBoard, NextOffer } from './Offers.tsx';
-import { useState, useMemo, useRef, useEffect, type FormEvent, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useState,
+  useMemo,
+  useRef,
+  useEffect,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import type { Feature, LineString, Point } from 'geojson';
 import type { RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
 import { createRoot } from 'react-dom/client';
@@ -59,7 +70,14 @@ import { eta, km, money } from './format.ts';
 import { usePlayback } from './usePlayback.ts';
 import './style.css';
 import { EventForm, EventHistory, type Selection, timeDelta } from './EventForm.tsx';
-import { dispatch, closestRoad, upcomingRoads, type Incident, type Snapshot } from './dispatch.ts';
+import {
+  dispatch,
+  closestRoad,
+  upcomingRoads,
+  trafficRoads,
+  type Incident,
+  type Snapshot,
+} from './dispatch.ts';
 import './events.css';
 
 const dist = (n: number) => (n < 1000 ? Math.round(n) + ' m' : km(n));
@@ -94,10 +112,14 @@ import { waitingSeconds } from './simulation.ts';
 import './delivery.css';
 import './planning.css';
 
+const IssueForm = lazy(() => import('./Issues.tsx').then((m) => ({ default: m.IssueForm })));
+const RepairDialog = lazy(() => import('./Issues.tsx').then((m) => ({ default: m.RepairDialog })));
 type Modal =
   | {
       kind:
         | 'dispatch'
+        | 'repair'
+        | 'incidents'
         | 'priority'
         | 'attempts'
         | 'report'
@@ -110,7 +132,7 @@ type Modal =
   | { kind: 'trips'; offerId: string }
   | { kind: 'confirm'; handover: string }
   | { kind: 'details'; index: number }
-  | { kind: 'inject'; selected?: Selection }
+  | { kind: 'inject' | 'issue'; selected?: Selection }
   | { kind: 'history' }
   | { kind: 'edit'; point: Stop; index: number }
   | { kind: 'new'; point: Stop }
@@ -119,6 +141,9 @@ type Modal =
   | { kind: 'reset' | 'compare' | 'export' };
 
 const headings: Record<Modal['kind'], string> = {
+  issue: 'Report an issue',
+  repair: 'Repair in progress',
+  incidents: 'Incident history',
   trips: 'Multi-trip plan',
   dispatch: 'Dispatch overview',
   priority: 'Customer priority',
@@ -269,6 +294,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     partner ? 'optimized' : 'original',
     active,
     partner && !active ? job?.id : undefined,
+    matching.offset,
   );
   useEffect(() => {
     if (partner) {
@@ -353,11 +379,19 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   useEffect(() => {
     if (done && timeline?.attempts.length) open({ kind: 'report' });
   }, [done]);
-  const drift = review
-    ? Math.floor(waitingSeconds(playback.player))
-    : waiting && frame?.leg
-      ? Math.floor(frame.elapsed - frame.leg.departure)
-      : 0;
+  useEffect(() => {
+    if (playback.repair) {
+      open({ kind: 'repair' });
+      collapse(false);
+    } else show((m) => (m?.kind === 'repair' ? null : m));
+  }, [active?.id, playback.repair?.timestamp]);
+  const drift = playback.repair
+    ? Math.floor(playback.downtime)
+    : review
+      ? Math.floor(waitingSeconds(playback.player))
+      : waiting && frame?.leg
+        ? Math.floor(frame.elapsed - frame.leg.departure)
+        : 0;
   const listState = useMemo(
     () => stops.map((_, i) => stopStatus(timeline?.attempts ?? [], i, done)),
     [stops, timeline, done],
@@ -407,18 +441,19 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const eligible = useMemo(
     () =>
       snapshot && picking
-        ? upcomingRoads(snapshot)
-            .filter((r) => !(picking.kind === 'traffic' && r.slowed))
-            .map((r) => r.road)
+        ? (picking.kind === 'traffic'
+            ? trafficRoads(snapshot, active?.disruptions)
+            : upcomingRoads(snapshot)
+          ).map((r) => r.road)
         : undefined,
-    [picking, timeline],
+    [picking, timeline, active?.disruptions],
   );
   function selectPoint({ lat, lng }: { lat: number; lng: number }) {
     if (partner && !picking) return;
     if (!picking) return open({ kind: 'new', point: { name: '', lat, lng } });
     const road = closestRoad(geo, eligible ?? [], [lat, lng]);
     if (road === undefined) return fail('Click closer to a highlighted road.');
-    open({ kind: 'inject', selected: { kind: picking.kind, road } });
+    open({ kind: active ? 'issue' : 'inject', selected: { ...picking, road } });
   }
   async function inject(event: Incident) {
     if (!snapshot || busy) return;
@@ -458,8 +493,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     if (window.innerWidth <= 800)
       document.querySelector('.canvas')?.scrollIntoView({ block: 'start' });
   }
-  const changes = scenario?.changes ?? active?.requests;
-  const impact = changes?.reduce((sum, c) => sum + c.seconds, 0) ?? 0;
+  const hasIncidents = !!active?.incidents?.length;
+  const changes = scenario?.changes ?? active?.incidents ?? active?.requests;
+  const impact = changes?.reduce((sum, c) => sum + c.seconds, playback.downtime) ?? 0;
 
   const journey = useMemo(
     () =>
@@ -476,12 +512,15 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             index: i,
             position: pos,
             distance: route.legs[pos - 1]?.meters ?? 0,
-            arrival: eta(
-              startMinutes +
-                ((timeline.legs[pos - 1]?.arrival ?? 0) +
-                  (pos > visited + (review ? 0 : 1) ? drift : 0)) /
-                  60,
-            ),
+            arrival:
+              pos > timeline.blockedFrom
+                ? 'On hold'
+                : eta(
+                    startMinutes +
+                      ((timeline.legs[pos - 1]?.arrival ?? 0) +
+                        (pos > visited + (review || playback.repair ? 0 : 1) ? drift : 0)) /
+                        60,
+                  ),
             state: listState[i],
             deferred:
               listState[i] === 'Reattempt' &&
@@ -503,6 +542,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       startMinutes,
       returns,
       drift,
+      playback.repair,
       review,
       visited,
       listState,
@@ -534,6 +574,28 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     [next[index], next[index + step]] = [next[index + step], next[index]];
     change({ stops: next });
   }
+  function updateTrip(issue: Issue) {
+    if (!active || !frame) return;
+    void operate(
+      {
+        action: 'incident',
+        issue,
+        batch: active.id,
+        paused: !playback.stranded && playback.player.phase === 'paused',
+        visit: visited,
+        version: routeVersion(active),
+        elapsed: playback.player.elapsed,
+        rate: playback.player.rate,
+      },
+      issue.kind === 'repair'
+        ? ''
+        : issue.kind === 'ready'
+          ? 'Repair saved. Trip resumed.'
+          : issue.kind === 'condition'
+            ? 'Vehicle condition updated.'
+            : 'Remaining route recalculated.',
+    );
+  }
   async function operate(command: Command, success: string) {
     if (busy) return;
     working(true);
@@ -547,6 +609,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
       if (
         command.action !== 'confirm' &&
         command.action !== 'beginRound' &&
+        command.action !== 'incident' &&
         command.action !== 'priority'
       )
         playback.reset(partner ? 'optimized' : 'original');
@@ -624,7 +687,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
         {
           action: 'confirm',
           batch: active.id,
-          version: active.requests?.length ?? 0,
+          version: routeVersion(active),
           stop: nextId,
           visit: visited,
           outcome,
@@ -935,7 +998,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   <span>{data.vehicle?.name ?? profile?.vehicle.name ?? 'Select vehicle'}</span>
                   <i />
                   {job
-                    ? data.vehicle?.traffic
+                    ? active
+                      ? currentConditions(active).traffic
+                      : (timeline?.incidents.at(-1)?.traffic ?? data.vehicle?.traffic)
                     : profile
                       ? kg(profile.vehicle.availableKg!) + ' max'
                       : 'Capacity'}
@@ -998,6 +1063,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                           )}
                           {!statuses &&
                             pos > 0 &&
+                            s.arrival !== 'On hold' &&
                             (s.state === 'Pending' || s.success) &&
                             ' · ' + dist(s.distance)}
                         </small>
@@ -1143,7 +1209,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   hot={hover}
                   select={edit}
                   add={selectPoint}
-                  disruptions={scenario?.disruptions}
+                  disruptions={active?.disruptions ?? scenario?.disruptions}
                   priority={priorities}
                   eligible={eligible}
                   adding={adding || !!picking}
@@ -1151,7 +1217,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 {picking ? (
                   <button
                     className="pickHint"
-                    onClick={() => open({ kind: 'inject', selected: picking })}
+                    onClick={() => open({ kind: active ? 'issue' : 'inject', selected: picking })}
                   >
                     <MapPin />
                     {problem || 'Choose a highlighted road'} <X />
@@ -1245,7 +1311,11 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     {!statuses && !adding && route && !!count && (
                       <div className="legend">
                         <i />
-                        {scenario ? 'Replanned' : optimized ? 'Optimized' : 'Input order'}
+                        {scenario || active?.disruptions?.length
+                          ? 'Replanned'
+                          : optimized
+                            ? 'Optimized'
+                            : 'Input order'}
                         {frame && (
                           <>
                             <i />
@@ -1313,9 +1383,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   retry={() => availability({ action: 'review' })}
                 />
               )}
-              {active && frame && (
+              {active && frame && !picking && (
                 <DeliveryPanel
                   job={active}
+                  issue={() => open({ kind: playback.repair ? 'repair' : 'issue' })}
                   frame={frame}
                   report={showReport}
                   priority={() => open({ kind: 'priority' })}
@@ -1382,14 +1453,16 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                       <Route />
                       Total distance
                     </span>
-                    <b>{route ? km(route.meters) : '—'}</b>
+                    <b>{route && !active?.inaccessible?.length ? km(route.meters) : '—'}</b>
                   </div>
                   <div>
                     <span>
                       <Clock3 />
                       {done ? 'Trip duration' : 'Est. duration'}
                     </span>
-                    <b>{route ? Math.round(elapsed) + ' min' : '—'}</b>
+                    <b>
+                      {route && !active?.inaccessible?.length ? Math.round(elapsed) + ' min' : '—'}
+                    </b>
                   </div>
                   {canDrive ? (
                     <div>
@@ -1397,7 +1470,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                         <Fuel />
                         Est. fuel cost
                       </span>
-                      <b>{timeline ? money(timeline.cost) : '—'}</b>
+                      <b>
+                        {timeline && !active?.inaccessible?.length ? money(timeline.cost) : '—'}
+                      </b>
                     </div>
                   ) : (
                     <div>
@@ -1421,20 +1496,32 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                       title={
                         scenario
                           ? 'Event history'
-                          : changes
-                            ? 'Priority history'
-                            : 'Compare algorithms'
+                          : hasIncidents
+                            ? 'Incident history'
+                            : changes
+                              ? 'Priority history'
+                              : 'Compare algorithms'
                       }
                       className={changes && impact > 0.5 ? 'delayed' : undefined}
                       onClick={() =>
-                        open({ kind: scenario ? 'history' : changes ? 'priority' : 'compare' })
+                        open({
+                          kind: scenario
+                            ? 'history'
+                            : hasIncidents
+                              ? 'incidents'
+                              : changes
+                                ? 'priority'
+                                : 'compare',
+                        })
                       }
                       disabled={!route}
                     >
                       <span>
                         {changes ? <Clock3 /> : <TrendingDown />}
                         {changes
-                          ? 'Trip time change'
+                          ? hasIncidents
+                            ? 'Incident impact'
+                            : 'Trip time change'
                           : optimized
                             ? timeline?.attempts.length
                               ? 'Initial saving'
@@ -1442,7 +1529,12 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                             : 'Possible saving'}
                       </span>
                       <b>
-                        {changes ? timeDelta(impact) : savedPct.toFixed(1) + '%'} <ArrowUpRight />
+                        {active?.inaccessible?.length
+                          ? 'On hold'
+                          : changes
+                            ? timeDelta(impact)
+                            : savedPct.toFixed(1) + '%'}{' '}
+                        <ArrowUpRight />
                       </b>
                     </button>
                   )}
@@ -1472,7 +1564,11 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           }}
         >
           {modal.kind === 'dispatch' && matching.dispatch && (
-            <DispatchBoard data={matching.dispatch} offset={matching.offset} />
+            <DispatchBoard
+              batches={pool?.batches ?? []}
+              data={matching.dispatch}
+              offset={matching.offset}
+            />
           )}
           {modal.kind === 'trips' &&
             (modal.offerId !== ticket?.offerId || !matching.match || !remaining.length || job) && (
@@ -1534,7 +1630,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                     batch: active.id,
                     stop,
                     visit: visited,
-                    version: active.requests?.length ?? 0,
+                    version: routeVersion(active),
                     elapsed: playback.player.elapsed,
                     waiting: waitingSeconds(playback.player),
                   },
@@ -1672,6 +1768,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 />
               )}
               <TripReport timeline={timeline} preview={!active} />
+              {active && hasIncidents && playback.plans && (
+                <IncidentReport job={active} planned={playback.plans.optimized} actual={timeline} />
+              )}
               {active && <RiderSummary batches={matching.owned} />}
             </>
           )}
@@ -1712,17 +1811,45 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
               </p>
             </>
           )}
-          {modal.kind === 'inject' && snapshot && (
-            <EventForm
-              snapshot={snapshot}
-              selected={modal.selected}
-              start={startMinutes}
-              busy={busy}
-              apply={inject}
-              pick={pickOnMap}
-              resetError={() => fail('')}
-            />
-          )}
+          <Suspense fallback={<p>Loading trip details…</p>}>
+            {modal.kind === 'issue' && active && snapshot && (
+              <IssueForm
+                job={active}
+                snapshot={snapshot}
+                selected={modal.selected}
+                pick={pickOnMap}
+                resetError={() => fail('')}
+                apply={updateTrip}
+                busy={busy}
+              />
+            )}
+            {modal.kind === 'repair' && active && frame && playback.repair && (
+              <RepairDialog
+                job={active}
+                frame={frame}
+                downtime={playback.downtime}
+                apply={updateTrip}
+                busy={busy}
+              />
+            )}
+            {modal.kind === 'incidents' && active && (
+              <>
+                <p>Changes are measured against the preceding plan.</p>
+                <IncidentHistory job={active} />
+              </>
+            )}
+            {modal.kind === 'inject' && snapshot && (
+              <EventForm
+                snapshot={snapshot}
+                selected={modal.selected}
+                start={startMinutes}
+                busy={busy}
+                apply={inject}
+                pick={pickOnMap}
+                resetError={() => fail('')}
+              />
+            )}
+          </Suspense>
           {modal.kind === 'history' && scenario && (
             <EventHistory scenario={scenario} start={startMinutes} />
           )}

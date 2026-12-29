@@ -1,8 +1,10 @@
 # RouteX
 
-RouteX plans and simulates last-mile deliveries. A warehouse manager uploads a CSV of destinations and package weights. Riders choose a vehicle and accept or reject a nearby batch. RouteX considers the whole fleet together, gives each rider one exclusive offer and passes unanswered offers to another eligible rider. Riders who can carry a whole batch in one trip get priority. When nobody available can take it whole, a rider can plan several trips together. After every package gets a first attempt, RouteX plans a new route from the rider’s current position for any customer who needs another visit.
+RouteX plans and simulates last-mile deliveries on Bengaluru streets. A warehouse manager uploads a CSV of destinations and package weights. RouteX matches nearby packages to available riders, prioritizes vehicles that can carry a whole batch and plans multiple trips when needed. Each rider can accept or reject an exclusive offer.
 
-[Run locally](#run-locally) · [Workflow diagram](docs/workflow.svg) · [Match deliveries](#match-deliveries) · [Fleet dispatch](#fleet-dispatch) · [Plan multiple trips](#plan-multiple-trips) · [Customer priority](#customer-priority) · [Try a reattempt round](#try-a-reattempt-round) · [Compare routes](#try-the-simulation) · [Inject an event](#replan-a-trip-in-progress) · [Explore the solver](#how-the-solver-works) · [Run the tests](#tests-and-benchmarks)
+During a trip, riders can report traffic, avoid a blocked road or stop for repairs. The warehouse dashboard tracks incidents and progress. Once every package gets a first attempt, RouteX optimizes the next round of visits from the rider’s current position.
+
+[Run locally](#run-locally) · [Workflow diagram](docs/workflow.svg) · [Match deliveries](#match-deliveries) · [Fleet dispatch](#fleet-dispatch) · [Plan multiple trips](#plan-multiple-trips) · [Customer priority](#customer-priority) · [Report an issue](#report-an-issue) · [Try a reattempt round](#try-a-reattempt-round) · [Compare routes](#try-the-simulation) · [Inject an event](#replan-a-trip-in-progress) · [Explore the solver](#how-the-solver-works) · [Run the tests](#tests-and-benchmarks)
 
 ![RouteX showing the van, completed stops and live estimates during Auto Compare](docs/preview.png)
 
@@ -84,6 +86,32 @@ The [priority planner](src/priority.ts) keeps the travelled path, load and fuel 
 
 **New arrivals at the warehouse.** When a batch is reserved or on the road, **Warehouse manager → Import CSV → Add to pool** appends packages for other riders. Include the same depot coordinates and only the new rows. The pool can contain up to 50 packages total. Every row represents a separate parcel, even at the same address. Profiles with unfinished batches at intake stay ineligible for those new parcels for the rest of this pool. Another eligible rider can accept them in a separate batch. If no rider is available, they wait in the pool.
 
+### Report an issue
+
+Choose **Start deliveries → Start optimized route**. On the road, open **Report an issue** below the customer priority action. Opening the menu pauses movement so you can inspect the route. The same controls work during reattempts and the drive back to the warehouse.
+
+| Rider action | Effect on the saved trip |
+| --- | --- |
+| **Road blocked** | Choose a section from the list or tap a highlighted road with **Choose on map**. RouteX marks it in red, excludes both directions and optimizes pending visits from the next legal junction. **Reopen** removes the closure. |
+| **Traffic conditions** | Apply congestion to one upcoming section or the remaining trip. RouteX updates speed, estimated mileage and arrival times. The heavier local or trip-wide traffic level wins. Choose **Clear** for a single road to remove its local report. Choose **Remaining trip → Clear** to remove all traffic while keeping closures in place. |
+| **Vehicle condition** | Adjust mileage for the remaining distance. Changes begin at the current odometer reading, including partway along a street. |
+| **Vehicle breakdown** | Stop immediately. Trip and repair clocks run at **1×**, even at 120× playback. Distance, fuel, cost, position and load stay fixed. Closing the dialog, switching views or refreshing leaves the repair active. Select the vehicle condition after repair and click **Ready to continue** to resume at the previous playback speed. |
+
+Road changes apply only to the reporting rider’s batch. The [incident handler](incidents.ts) checks ownership, visit and route version before accepting a change. It preserves completed visits, priority requests, pending retries, carried weight and fuel already used. If a closure cuts off a destination, RouteX continues with reachable stops and keeps the inaccessible parcel on board. **Manage road closures → Reopen** restores access and recomputes the route. A blocked address never counts as an attempt.
+
+Open **Incident impact** for the trip log. In **Warehouse manager → Dispatch overview**, expand a rider under **Trip incidents** to see progress, changes and repair time. **Batch activity** retains incident history after completion. The trip report compares the departure plan with the finished trip, including time spent at handovers and in repairs. Speeds, arrivals and fuel are simulated estimates.
+
+<details>
+<summary>See an active reroute, a repair and the warehouse view</summary>
+
+![A rider avoiding a blocked road during heavy traffic](docs/incident-route.png)
+
+![Repair in progress with a live trip clock and vehicle condition selector](docs/incident-repair.png)
+
+![Warehouse dispatch showing the rider under repair](docs/incident-dispatch.png)
+
+</details>
+
 ### Plan multiple trips
 
 1. Start with the sample pool and only one rider online. Choose **Motorcycle** and set available capacity to **35 kg**. Choose **Find my batch → Plan multiple trips**.
@@ -135,11 +163,11 @@ Select **Start reattempt round** to continue, or close the review to inspect the
 
 ### Trip clock, returns and report
 
-The clock uses simulated driving time plus elapsed wall time at each stop. At a handover, a second of waiting adds one second to the trip, regardless of playback speed. Distance and fuel stay fixed. Upcoming ETAs reflect the time spent waiting and use the configured average for future stops. Driving resumes at the selected speed. The initial estimate and Auto Compare use the average per drop.
+The saved trip clock combines simulated driving time with elapsed wall time at stops, during round reviews and during repairs. At a handover, a second of waiting adds one second to the trip, regardless of playback speed. Distance and fuel stay fixed. Upcoming ETAs reflect the time spent waiting and use the configured average for future stops. Driving resumes at the selected speed. The initial estimate and Auto Compare use the average per drop.
 
 Blue pins mark pending deliveries, orange pins mark retries, green pins mark deliveries and red pins mark returns. Failed packages require a warehouse visit even on a one-way route. **Confirm warehouse return** clears the remaining load and changes those packages to **Returned**. Returned parcels stay separate from delivered and available packages. A one-way trip without failures ends after the final delivery.
 
-The **Trip report** separates driving time, customer waiting and route review. Each round shows distance travelled, estimated fuel, elapsed time and successful handovers. **Planned vs FIFO** compares the two plans at the start of that round. The rider may travel a different distance if another round starts before the return to the hub. Expand a package to see its attempt history or select **Find another batch** for a new trip.
+The **Trip report** separates driving time, customer waiting, route review and repair time. Each round shows distance travelled, estimated fuel, elapsed time and successful handovers. **Planned vs FIFO** compares the two plans at the start of that round. The rider may travel a different distance if another round starts before the return to the hub. Expand a package to see its attempt history or select **Find another batch** for a new trip.
 
 <details>
 <summary>View a three-round report with four deliveries and one warehouse return</summary>
@@ -172,7 +200,7 @@ The [offer scheduler](offers.ts) stores IDs, batch membership, rider decisions a
 
 Rider requests use the profile key in `X-RouteX-Rider`. Use `match.ticket.offerId` from the latest pool response as `offerId` for accepting, declining and previewing trips. Missing, stale and misdirected IDs receive HTTP 409. On a conflict, refresh the pool before deciding on another offer.
 
-The [pool API](pool.ts) serves the current manifest and rider-specific offers at `GET /api/pool`. `POST /api/availability` records rider check-ins, renewals, departures and decisions separately from the manifest. `POST /api/trips` previews a multi-trip plan without reserving any packages. Posting a publish, append, accept, release, start, priority, confirm or `beginRound` operation to `/api/pool` updates a SQLite snapshot. The server computes plans outside the write transaction and rechecks package availability and one-trip priority inside the transaction before reserving the batch. A smaller rider cannot use an old preview to bypass a newly available vehicle. If two riders request overlapping packages, one reservation wins and the other receives HTTP 409. Previewing and rejecting do not reserve any rows. Completion updates survive server restarts.
+The [pool API](pool.ts) serves the current manifest and rider-specific offers at `GET /api/pool`. `POST /api/availability` records rider check-ins, renewals, departures and decisions separately from the manifest. `POST /api/trips` previews a multi-trip plan without reserving any packages. Posting a publish, append, accept, release, start, priority, `incident`, confirm or `beginRound` operation to `/api/pool` updates a SQLite snapshot. The server computes plans outside the write transaction and rechecks package availability and one-trip priority inside the transaction before reserving the batch. A smaller rider cannot use an old preview to bypass a newly available vehicle. If two riders request overlapping packages, one reservation wins and the other receives HTTP 409. Previewing and rejecting do not reserve any rows. Completion updates survive server restarts.
 
 The local server stores one pool in `routex.sqlite` next to the project. Set `ROUTEX_DB` to choose a different database file. The warehouse can replace a pool only once all reservations are released or completed. Replacement clears its outstanding packages and history. Legacy browser assignments remain separate from the shared pool.
 
@@ -207,13 +235,17 @@ These values are simulation presets. Use measured mileage and check the actual v
 
 The [vehicle model](src/manifest.ts) multiplies base mileage by condition, traffic efficiency and a compounding load factor. Excellent, good, average and poor condition retain 100%, 95%, 85% and 75% of base mileage respectively.
 
-| Traffic | Speed retained | Mileage retained |
-| --- | ---: | ---: |
-| Clear | 100% | 100% |
-| Moderate | 70% | 85% |
-| Heavy | 40% | 65% |
-| Severe | 15% | 45% |
-| Blocked | Road removed | Reroute |
+| Traffic | Speed retained | Speed at a 22 km/h baseline | Mileage retained |
+| --- | ---: | ---: | ---: |
+| Clear | 100% | 22 km/h | 100% |
+| Moderate | 70% | 15.4 km/h | 85% |
+| Heavy | 40% | 8.8 km/h | 65% |
+| Severe | 15% | 3.3 km/h | 45% |
+| Blocked | Road excluded | Reroute | — |
+
+**Watch the van slow down.** Start the optimized sample route with clear traffic. Before reaching Domlur, open **Report an issue → Traffic conditions** in a saved trip or **Inject event → Update traffic** in a preview. Choose **One road section**, select the first upcoming section of **Professor UR Rao Road** and apply **Heavy** traffic.
+
+On the sample route, the marker slows from **22 to 8.8 km/h** on that section and returns to **22 km/h** on the next clear road. The rider dashboard shows the traffic level beside the current speed. At 30× playback the same slowdown is visible in less wall time. If another road offers a faster route, the solver can bypass congestion entirely.
 
 Each full 5 kg above the threshold adds one penalty step. The sample van leaves with five steps, giving 15 × 0.9875⁵ ≈ 14.09 km/L in clear traffic. After unloading 15 kg at Domlur it has two steps left. For each road segment RouteX divides kilometres by that segment’s effective km/L, adds the litres and multiplies by the fuel price. It charges no fuel during stops or repairs. Fuel estimates do not affect stop order.
 
@@ -242,6 +274,8 @@ The sample uses the delivery van in excellent condition with clear traffic, 22 k
 
 ## Replan a trip in progress
 
+These instructions cover the **simulation preview**. Its timed breakdown is a what-if scenario. For manual repair and saved incident tracking, use [Report an issue](#report-an-issue) on a delivery run.
+
 1. Start **Optimized** with the sample stops. After three deliveries, click **Inject event** on the simulation dashboard.
 2. Select **Prioritize a customer**, choose **Double Road** and click **Apply event**. An exclamation mark identifies the urgent stop on the map.
 3. Open **Event history** to see each change in order, most recent first. The dashboard also shows the cumulative change in trip time.
@@ -255,8 +289,10 @@ In the run below, Double Road moved from **09:42 to 09:25**. Serving that custom
 | Prioritize a customer | Send the driver to an existing pending stop next. The newest request goes first, followed by earlier urgent requests. |
 | Cancel delivery | Skip a pending stop. The package stays on board until the vehicle returns to the depot. |
 | Block a road | Close the selected upcoming section in both directions. Red dashes mark the closure. |
-| Introduce traffic | Increase congestion on an upcoming section. The worse of local and background traffic applies once. The solver can choose a faster detour. |
+| Update traffic | Add, reduce or clear traffic on one road or the remaining trip. Active reports remain selectable even after a detour. The heavier of local and trip traffic applies once. |
 | Vehicle breakdown | Hold the van for 1–180 simulated minutes. The clock advances while distance and fuel stay constant. |
+
+To undo severe congestion, open **Inject event → Update traffic**. Choose the affected road, set **Congestion → Clear** and select **Apply event**. The trip-wide setting still applies. To remove all congestion, select **Remaining trip → Clear**. This restores both traffic multipliers to 100% and leaves road closures in place. Vehicle condition and load still affect mileage. Time, fuel and distance already recorded stay unchanged.
 
 For a closure or traffic event, choose an upcoming road from the list or select **Choose on map** and click a highlighted section. You can apply several events in one run. A closed section stays closed for the rest of that run.
 
@@ -280,7 +316,7 @@ Events last for the current simulation. Applying one exits Auto Compare because 
 - Select **Compare algorithms** to inspect the greedy, 2-opt and exact distances. Export an itinerary, GeoJSON for a mapping tool or the original stop list.
 - Use the moon or sun button to switch between light mode and a black background with charcoal panels and grey streets. The theme persists across reloads.
 
-The [simulation](src/simulation.ts) interpolates between actual road vertices using cumulative great-circle distances scaled to each solver leg. Driving time uses the configured average speed. Delivery time is added at each drop, with no fuel charged while stationary. Playback speed only changes how fast the simulated clock advances. The van represents an estimate without a live GPS feed.
+The [simulation](src/simulation.ts) interpolates between road vertices using cumulative great-circle distances scaled to each solver leg. Each section’s traffic-adjusted speed determines how far the marker moves per simulated second. Delivery time is added at each drop, with no fuel charged while stationary. The van follows a simulated route without a live GPS feed.
 
 ## Data and assumptions
 
@@ -322,6 +358,8 @@ For a live update, include an optional `dispatch` object with `origin` (a connec
 ## Tests and benchmarks
 
 Run `npm test` for the automated tests and `npm run benchmark` to reproduce the sample and seeded trials. The [GitHub Actions workflow](.github/workflows/check.yml) runs the test suite and production build on pushes and pull requests.
+
+The [saved incident tests](test/incidents.test.ts) check speed and mileage changes mid-edge, repeated repairs, isolated customers, blocked reattempts, priorities and the return leg. The [pool tests](test/pool.test.ts) also exercise server restart during repair, simultaneous resume requests and rejected handovers while stopped.
 
 The [fleet tests](test/fleet.test.ts) compare the assignment solver against exhaustive search on 60 small fleets and cover fair tie-breaking, exclusive offers, exact capacity, a one-gram shortfall, nearby groups, declined offers, busy riders, exclusions and expiry. The [trip planning tests](test/planner.test.ts) cover exact grouping, the 50-package heuristic, oversized parcels, one-way final trips and saved priorities during reattempts. The [round tests](test/rounds.test.ts) cover exact and heuristic reattempts, different start and depot vertices, restart timing, payload and per-round totals. The [handover tests](test/handover.test.ts) cover high-speed playback, same-address packages, pending stops on reload, real-time waits at 120×, unsuccessful handovers, depot returns and preview isolation. The [matching and pool tests](test/pool.test.ts) verify nearby grouping, multiple riders, duplicate destinations, capacity enforcement, concurrent claims, stale visit rejection, reattempt round transitions, mandatory warehouse returns, release, second trips and restart recovery. The [manifest tests](test/manifest.test.ts) cover CSV validation, assignment isolation, vehicle limits, load changes, order enforcement, congestion and fuel across priority changes and cancellations. The [dispatch tests](test/dispatch.test.ts) check rerouting mid-segment and during handovers, repeated urgent requests, blocked roads, repairs and recovery from unreachable destinations. The [simulation tests](test/simulation.test.ts) check distance interpolation, service stops, repeated coordinates, playback controls, comparison order and consistent totals at all five speeds. The [routing tests](test/routing.test.ts) check visits, one-way edge direction, the optional depot return, disconnected input handling, duplicate coordinates, the 12-delivery threshold and a 50-delivery case. They compare the exact algorithm with exhaustive permutations on small asymmetric graphs. The [HTTP test](test/api.test.ts) checks malformed requests and verifies that a round trip starts and ends at the depot.
 

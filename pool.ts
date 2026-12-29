@@ -19,10 +19,11 @@ import {
   vehicleError,
 } from './src/manifest.ts';
 import { batchTrip, hasActive, signature, type PoolView, type Rider } from './src/matching.ts';
-import { makeTimeline } from './src/simulation.ts';
-import { deliveryRoute, prioritize } from './src/priority.ts';
+import { recordIncident, retryPlan } from './incidents.ts';
+import { repairOf, routeVersion, currentTrip } from './src/incidents.ts';
+import { deliveryTimeline, prioritize } from './src/priority.ts';
 import { roadPoints, snap } from './network.ts';
-import { roundComplete, pendingRound, planRound, startRound } from './src/rounds.ts';
+import { roundComplete, pendingRound, startRound } from './src/rounds.ts';
 import { appendVisit, maxAttempts, reasons } from './src/attempts.ts';
 import type { Trip } from './src/utils.ts';
 
@@ -150,31 +151,24 @@ async function recordVisit(
   });
   const loop = needsDepot(next);
   const order = next.order!;
-  const from = next.attempts!.length;
+  const trip = { ...currentTrip(b), loop };
   if (roundComplete(order, next.attempts!, rounds)) {
-    const plan = await planRound(
-      { ...b.trip, loop },
-      order.slice(from),
-      from,
-      snap(b.trip.stops[id]).node,
-      id,
-      compute,
-    );
-    next.order = [...order.slice(0, from), ...plan.order];
-    // Only persist new road paths. The initial solution and every driven
-    // retry leg stay intact. This also replaces any provisional depot leg.
-    const driven = from - (b.trip.stops.length - 1);
-    next.tail = [
-      ...(b.tail ?? []).slice(0, driven),
-      ...plan.legs.map(({ meters, path }) => ({ meters, path })),
-    ];
-    next.rounds = [...rounds, plan.round];
+    return retryPlan(next, compute);
   } else if (outcome === 'retry' || (loop && !needsDepot(b))) {
+    if (b.blockedFrom !== undefined) {
+      // The forecast ends at the first disconnected stop. A future retry
+      // or newly required depot return stays pending beyond that boundary.
+      const end = b.tail?.at(-1)?.path.at(-1) ?? b.firstLegs!.at(-1)!.path.at(-1)!;
+      next.tail = [...(b.tail ?? []), { meters: 0, path: [end], costs: [] }];
+      return next;
+    }
     const legs = await appendVisit(
-      { ...b.trip, loop },
+      trip,
       b.order.at(-1)!,
       outcome === 'retry' ? id : undefined,
       compute,
+      snap(b.trip.stops[b.order.at(-1)!]).node,
+      b.disruptions,
     );
     const tail = b.tail ?? [];
     next.tail = [...tail.slice(0, needsDepot(b) ? -1 : undefined), ...legs];
@@ -342,7 +336,8 @@ export function poolApi(
       const s = read();
       const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
       conflict(b && !b.order, 'This batch is no longer ready to start.');
-      order = (await compute(b.trip)).optimized.order;
+      const original = (await compute(b.trip)).optimized;
+      order = original.order;
       if (input.first !== undefined) {
         check(
           typeof input.first === 'number' && order.includes(input.first) && input.first !== 0,
@@ -356,8 +351,10 @@ export function poolApi(
           compute,
           true,
         );
+        const { distance, seconds, cost } = deliveryTimeline(departure, original, roadPoints);
+        departure.departurePlan = { distance, seconds, cost };
       }
-    } else if (input.action === 'priority') {
+    } else if (input.action === 'incident') {
       const s = read();
       const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
       conflict(
@@ -365,7 +362,21 @@ export function poolApi(
           !complete(b) &&
           !pendingRound(b.rounds ?? []) &&
           input.visit === history(b).length &&
-          input.version === (b.requests?.length ?? 0),
+          input.version === routeVersion(b),
+        'This trip changed. Review your route.',
+      );
+      visit = await recordIncident(b, input, compute, now());
+    } else if (input.action === 'priority') {
+      const s = read();
+      const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
+      conflict(
+        b?.order &&
+          !repairOf(b) &&
+          b.blockedFrom === undefined &&
+          !complete(b) &&
+          !pendingRound(b.rounds ?? []) &&
+          input.visit === history(b).length &&
+          input.version === routeVersion(b),
         'This trip changed. Review your route.',
       );
       check(
@@ -386,22 +397,17 @@ export function poolApi(
       const b = s?.pool.batches.find((b) => b.id === input.batch && s.owners[b.id] === key);
       conflict(b, 'This batch belongs to another rider.');
       conflict(
-        (input.version ?? 0) === (b.requests?.length ?? 0),
+        !repairOf(b) && b.blockedFrom !== history(b).length,
+        'Resolve the incident before confirming a stop.',
+      );
+      conflict(
+        (input.version ?? 0) === routeVersion(b),
         'The route changed. Check the next delivery.',
       );
       visit = await recordVisit(b, input, compute);
       if (complete(visit)) {
         const base = (await compute(visit.trip)).optimized;
-        const t = makeTimeline(
-          deliveryRoute(visit, base),
-          roadPoints,
-          { ...visit.trip, loop: needsDepot(visit) },
-          [],
-          undefined,
-          history(visit),
-          visit.returnWait,
-          visit.rounds,
-        );
+        const t = deliveryTimeline(visit, base, roadPoints);
         visit.totals = { meters: t.distance, seconds: t.seconds, liters: t.liters, cost: t.cost };
       }
     }
@@ -518,17 +524,14 @@ export function poolApi(
               'This reattempt round has already started or changed.',
             );
             b.rounds = startRound(rounds);
-          } else if (input.action === 'priority' && visit) {
+          } else if ((input.action === 'priority' || input.action === 'incident') && visit) {
             conflict(
-              input.version === (b.requests?.length ?? 0) && input.visit === history(b).length,
+              input.version === routeVersion(b) && input.visit === history(b).length,
               'This trip changed. Review your route.',
             );
             Object.assign(b, visit);
           } else if (visit) {
-            conflict(
-              (input.version ?? 0) === (b.requests?.length ?? 0),
-              'Another tab changed the route.',
-            );
+            conflict((input.version ?? 0) === routeVersion(b), 'Another tab changed the route.');
             // The solver may have yielded to another request for this same rider.
             conflict(
               history(b).length === history(visit).length - Number(!visit.returned),

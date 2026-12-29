@@ -38,7 +38,14 @@ export interface DispatchRow {
   name: string;
   vehicle: string;
   capacity: number;
-  status: 'Offered' | 'Available' | 'Reserved' | 'On route' | 'Inactive';
+  status:
+    | 'Offered'
+    | 'Available'
+    | 'Reserved'
+    | 'On route'
+    | 'In repair'
+    | 'Awaiting access'
+    | 'Inactive';
   online: boolean;
   weight?: number;
   count?: number;
@@ -77,6 +84,16 @@ export interface PoolView {
   excluded?: number[];
 }
 export type Command =
+  | {
+      action: 'incident';
+      batch: string;
+      version: number;
+      visit: number;
+      elapsed: number;
+      paused?: boolean;
+      rate: import('./simulation.ts').Rate;
+      issue: import('./incidents.ts').Issue;
+    }
   | { action: 'publish'; previous: string | null; trip: Trip }
   | { action: 'append'; pool: string; count: number; trip: Trip }
   | {

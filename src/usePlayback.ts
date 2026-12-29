@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Route, RouteMode, RouteResult, StreetData } from '../shared.ts';
-import type { Scenario } from './dispatch.ts';
-import { deliveryRoute } from './priority.ts';
-import { history, needsDepot } from './manifest.ts';
+import { previewTrip, type Scenario } from './dispatch.ts';
+import { repairOf, repairTime, routeFloor } from './incidents.ts';
+import { deliveryRoute, deliveryTimeline } from './priority.ts';
+
 import { appendVisit, extendRoute, type Outcome, type Attempt } from './attempts.ts';
 import { pendingRound, planRound, startRound, roundComplete } from './rounds.ts';
 import { request } from './utils.ts';
@@ -44,6 +45,7 @@ export function usePlayback(
   initialMode: RouteMode = 'optimized',
   active?: Batch,
   previewId?: string,
+  offset = 0,
 ) {
   const [player, set] = useState({ ...initialPlayer, mode: initialMode });
   const [completed, remember] = useState<Partial<Record<RouteMode, ReturnType<typeof totals>>>>({});
@@ -60,18 +62,8 @@ export function usePlayback(
   );
   const live = useMemo(() => {
     if (!active?.order || !result) return;
-    const loop = needsDepot(active);
     const route = deliveryRoute(active, result.optimized);
-    const timeline = makeTimeline(
-      route,
-      geo.points,
-      { ...trip, loop },
-      [],
-      undefined,
-      history(active),
-      active.returnWait,
-      active.rounds,
-    );
+    const timeline = deliveryTimeline(active, result.optimized, geo.points);
     return { route, timeline };
   }, [result, active, geo, trip]);
   const plan = live ?? preview;
@@ -84,10 +76,14 @@ export function usePlayback(
   const recorded = active?.attempts?.length ?? active?.confirmed.length ?? 0;
   const returned = !!active?.returned;
   const reviewing = !!pendingRound(active?.rounds ?? []);
+  const repair = repairOf(active);
+  const incidentCount = active?.incidents?.length ?? 0;
+  const stranded = !!active && active.blockedFrom === recorded;
   const inSync =
     runId === batchId &&
     (!active ||
-      ((phase === 'round') === reviewing &&
+      ((player.incidentCount ?? 0) === incidentCount &&
+        (phase === 'round') === reviewing &&
         visited === recorded &&
         (!returned || phase === 'finished')));
   // Only the server can advance a real batch. A refresh, a second tab or a
@@ -95,28 +91,39 @@ export function usePlayback(
   useEffect(() => {
     if (!runId || !live) return;
     const saved = checkpoint(runId);
-    const floor = active?.requests?.[0]?.at ?? 0;
-    const resume =
-      saved && saved.visited === recorded && saved.elapsed >= floor
+    const floor = routeFloor(active!, recorded);
+    const latest = active?.incidents?.at(-1);
+    const event = latest?.visit === recorded ? latest : undefined;
+    const resume: RunCheckpoint | undefined =
+      !repair &&
+      !stranded &&
+      saved &&
+      saved.visited === recorded &&
+      (saved.incidentCount ?? 0) === incidentCount &&
+      saved.elapsed >= floor
         ? saved
-        : floor
+        : event || floor
           ? {
               visited: recorded,
               elapsed: floor,
-              phase: 'playing' as const,
-              rate: saved?.rate ?? rate,
+              phase: repair || stranded || event?.paused ? 'paused' : 'playing',
+              rate: event?.rate ?? saved?.rate ?? rate,
             }
-          : saved;
+          : undefined;
     set((old) => {
       if (
         old.batchId === runId &&
         old.visited === recorded &&
+        (old.incidentCount ?? 0) === incidentCount &&
         old.elapsed >= floor &&
         (old.phase === 'round') === reviewing &&
         (!returned || old.phase === 'finished')
       )
         return old;
-      return deliveryPlayer(live.timeline, runId, recorded, returned, old.rate, resume);
+      return {
+        ...deliveryPlayer(live.timeline, runId, recorded, returned, old.rate, resume),
+        incidentCount,
+      };
     });
   }, [runId, recorded, returned, live, batchId, reviewing]);
   const second = Math.floor(elapsed);
@@ -127,12 +134,12 @@ export function usePlayback(
       else
         sessionStorage.setItem(
           checkpointKey(batchId),
-          JSON.stringify({ visited, phase, rate, elapsed, arrivedAt }),
+          JSON.stringify({ visited, phase, rate, elapsed, arrivedAt, incidentCount }),
         );
     } catch {
       /* Confirmed packages are still stored on the server. */
     }
-  }, [batchId, inSync, phase, rate, visited, second, arrivedAt]);
+  }, [batchId, inSync, phase, rate, visited, second, arrivedAt, incidentCount]);
 
   // Save geometry only when the route changes, independently of the tiny
   // clock checkpoints. Rebuild derived path, mileage and ETA arrays on reload.
@@ -160,6 +167,7 @@ export function usePlayback(
             trip: scenario.timeline.trip,
             holds: scenario.timeline.holds,
             cargo: scenario.timeline.cargo,
+            incidents: t?.incidents,
           },
         }),
       );
@@ -187,12 +195,12 @@ export function usePlayback(
   }, [previewKey, savePreview, phase, mode, rate, visited, second, arrivedAt, batchId]);
   const [, tickClock] = useState(0);
   useEffect(() => {
-    if (phase !== 'waiting' && phase !== 'round') return;
+    if (phase !== 'waiting' && phase !== 'round' && !repair) return;
     const timer = setInterval(() => tickClock((n) => n + 1), 250);
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [phase, repair]);
 
-  const running = phase === 'playing' && !blocked && inSync;
+  const running = phase === 'playing' && !blocked && !repair && !stranded && inSync;
   useEffect(() => {
     if (!running || !timeline) return;
     let id: number,
@@ -221,7 +229,13 @@ export function usePlayback(
   }, [running, timeline, mode, batchId]);
   const frame =
     timeline && inSync && phase !== 'ready' ? playbackFrame(timeline, player) : undefined;
+  const downtime = repairTime(repair, Date.now() + offset);
+  if (frame && repair) frame.elapsed += downtime;
+  if (frame && (repair || stranded)) frame.speed = 0;
   return {
+    repair,
+    downtime,
+    stranded,
     player,
     result: currentResult,
     comparison: plans && {
@@ -250,6 +264,7 @@ export function usePlayback(
               saved.attempts,
               0,
               saved.rounds,
+              event?.incidents,
             );
           const resume = JSON.parse(value);
           if (resume.visited && restored?.attempts.length !== resume.visited)
@@ -310,6 +325,7 @@ export function usePlayback(
         timeline.attempts,
         0,
         rounds,
+        timeline.incidents,
       );
       setPreview({ route, timeline: next });
       set(
@@ -335,6 +351,7 @@ export function usePlayback(
           : [...timeline.attempts, { stop, outcome, reason, wait, at: new Date().toISOString() }];
       const loop = timeline.trip.loop || outcome === 'failed';
       const trip = { ...timeline.trip, loop };
+      const liveTrip = { ...previewTrip(timeline), loop };
       let route = currentResult[mode];
       const order = route.order.filter(Boolean);
       const last = order.at(-1)!;
@@ -344,7 +361,7 @@ export function usePlayback(
       if (stop && roundComplete(order, attempts, rounds)) {
         const from = attempts.length;
         const plan = await planRound(
-          trip,
+          liveTrip,
           order.slice(from),
           from,
           currentResult.snapped[stop].node,
@@ -361,7 +378,7 @@ export function usePlayback(
         };
       } else if (retry || loop !== timeline.trip.loop) {
         const tail = await appendVisit(
-          trip,
+          liveTrip,
           last,
           retry,
           (body) => request(JSON.stringify(body)),
@@ -379,6 +396,7 @@ export function usePlayback(
         attempts,
         stop ? 0 : wait,
         rounds,
+        timeline.incidents,
       );
       setPreview({ route, timeline: next });
       set(confirmPreview(player, next));

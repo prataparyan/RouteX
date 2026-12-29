@@ -722,3 +722,100 @@ test('the longest waiting standby rider gets a released job; concurrent commands
   assert.ok((await request(b)).view.match?.ticket);
   assert.equal((await request(c)).view.match!.ticket, undefined);
 });
+
+test('a breakdown survives restart, freezes the batch and resumes exactly once at the server clock', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'routex-repairs-'));
+  const file = join(dir, 'pool.sqlite');
+  let time = Date.now();
+  const options = { now: () => time };
+  let server = await serve(file, options);
+  t.after(async () => {
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const a = randomUUID();
+  const { request } = server;
+  const { pool } = await request(a, { action: 'publish', trip, previous: null });
+  const batch = (
+    await request(a, {
+      action: 'accept',
+      pool: pool.id,
+      ids: suggestions(pool, 50)[0].ids,
+      rider,
+      offerId: await checkIn(request, a),
+    })
+  ).view.mine!;
+  const job = (await request(a, { action: 'start', batch })).pool.batches[0];
+  const event = {
+    action: 'incident',
+    batch,
+    visit: 0,
+    version: 0,
+    elapsed: 25,
+    rate: 120,
+    issue: { kind: 'repair' },
+  };
+  assert.equal((await request(randomUUID(), event)).status, 409);
+  assert.equal((await request(a, { ...event, elapsed: -1 })).status, 409);
+  assert.equal(
+    (await request(a, { ...event, issue: { kind: 'condition', condition: 'unknown' } })).status,
+    400,
+  );
+  const stopped = (await request(a, event)).pool.batches[0];
+  const start = stopped.incidents![0];
+  assert.equal(start.timestamp, time);
+  assert.equal(start.rate, 120);
+  assert.equal(remainingLoad(stopped), remainingLoad(job));
+  await server.close();
+  time += 90500;
+  server = await serve(file, options);
+  const api = (payload?: unknown) => server.request(a, payload);
+  assert.deepEqual((await api()).pool.batches[0], stopped);
+  const confirm = {
+    action: 'confirm',
+    batch,
+    stop: job.order![0],
+    visit: 0,
+    version: 1,
+    wait: 10,
+    outcome: 'delivered',
+  };
+  assert.equal((await api(confirm)).status, 409);
+  assert.equal(
+    (await api({ ...event, version: 1, issue: { kind: 'traffic', level: 'Severe' } })).status,
+    409,
+  );
+  assert.equal(
+    (await api({ ...event, version: 1, action: 'priority', stop: job.order![2] })).status,
+    409,
+  );
+  const ready = { ...event, version: 1, issue: { kind: 'ready', condition: 'Average' } };
+  assert.equal((await api({ ...ready, elapsed: 27 })).status, 409);
+  const results = await Promise.all([api(ready), api(ready)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const resumed = results.find((r) => r.status === 200)!.pool.batches[0];
+  const finish = resumed.incidents![1];
+  assert.equal(finish.at, 115.5);
+  assert.equal(finish.repair?.duration, 90.5);
+  assert.equal(finish.liters, start.liters);
+  assert.equal(finish.distance, start.distance);
+  assert.deepEqual(resumed.confirmed, []);
+  assert.equal((await api({ ...event, version: 2, elapsed: 95 })).status, 409);
+  assert.equal((await api(confirm)).status, 409);
+  for (const [i, stop] of [...job.order!, 0].entries()) {
+    const response = await api({
+      ...confirm,
+      stop,
+      visit: i,
+      version: 2,
+      outcome: stop ? 'delivered' : 'returned',
+    });
+    assert.equal(response.status, 200);
+    if (!stop) {
+      const { meters, seconds } = response.pool.batches[0].totals!;
+      assert.ok(
+        Math.abs(seconds - ((meters * 3.6) / job.trip.speed + 90.5 + 10 * (i + 1))) < 0.0001,
+      );
+    }
+  }
+});

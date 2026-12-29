@@ -8,6 +8,7 @@ import {
   dispatch,
   pending,
   upcomingRoads,
+  trafficRoads,
   type Snapshot,
   type Scenario,
   type Incident,
@@ -216,4 +217,14 @@ test('a mid-trip priority change keeps earlier attempts and the entire retry que
     [stops[1], stops[2], stops[0]],
   );
   assert.deepEqual(next.route.legs.slice(0, 2), legs.slice(0, 2));
+});
+
+test('a road bypassed by a detour stays selectable for traffic updates', async () => {
+  const initial = await begin(12);
+  const bypassed = upcomingRoads(initial)[1];
+  const snapshot = await change(initial, { kind: 'traffic', level: 'Severe', road: bypassed.road });
+  assert.ok(!upcomingRoads(snapshot).some((r) => r.road === bypassed.road));
+  assert.equal(trafficRoads(snapshot)[0].road, bypassed.road);
+  const cleared = await change(snapshot, { kind: 'traffic', road: bypassed.road, level: 'Clear' });
+  assert.deepEqual(cleared.scenario!.disruptions, []);
 });

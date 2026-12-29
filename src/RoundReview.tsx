@@ -37,7 +37,7 @@ export function RoundReview({
 }) {
   const { trip, legs, rounds } = timeline;
   const previous = legs[round.from - 1];
-  const sequence = legs.slice(round.from, round.from + round.count);
+  const sequence = legs.slice(round.from, Math.min(timeline.blockedFrom, round.from + round.count));
   const n = rounds.length + 1;
   const saving =
     round.fifoMeters > 0 ? (100 * (round.fifoMeters - round.meters)) / round.fifoMeters : 0;
@@ -59,6 +59,11 @@ export function RoundReview({
       <div className="roundClock">
         <Clock3 /> Trip clock <strong data-clock="elapsed">{clock(frame.elapsed)}</strong>
       </div>
+      {Number.isFinite(timeline.blockedFrom) && (
+        <p className="urgent">
+          This comparison covers reachable stops only. Reopen blocked roads to finish the trip.
+        </p>
+      )}
       <table aria-label="Reattempt routes">
         <thead>
           <tr>
@@ -100,7 +105,7 @@ export function RoundReview({
             {trip.stops[stop].name}
           </li>
         ))}
-        {trip.loop && (
+        {trip.loop && !Number.isFinite(timeline.blockedFrom) && (
           <li>
             <span>End</span>
             {trip.stops[0].name}

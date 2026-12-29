@@ -1,5 +1,6 @@
 import { meters, type EdgeCost, type Point, type Route, type RouteMode } from '../shared.ts';
-import { drivingSpeed, mileage, totalLoad, roundKg } from './manifest.ts';
+import type { TravelChange } from './incidents.ts';
+import { conditions, traffic, drivingSpeed, mileage, totalLoad, roundKg } from './manifest.ts';
 import { pendingRound, type RetryRound } from './rounds.ts';
 import type { Attempt } from './attempts.ts';
 import type { Trip } from './utils.ts';
@@ -14,6 +15,9 @@ interface FuelSegment {
   start: number;
   liters: number;
   efficiency: number;
+  weight: number;
+  pace: number;
+  trafficLevel: keyof typeof traffic;
 }
 
 // Repairs advance the trip clock without advancing the driving/service clock.
@@ -31,6 +35,8 @@ export function makeTimeline(
   attempts: Attempt[] = [],
   returnWait = 0,
   rounds: RetryRound[] = [],
+  incidents: TravelChange[] = [],
+  blockedFrom = Infinity,
 ) {
   const ids: number[] = [];
   const path: Point[] = [];
@@ -46,10 +52,33 @@ export function makeTimeline(
     unloaded = 0,
     onBoard = cargo.initial;
 
-  function drive(end: number, factor = 1) {
+  let changed = 0;
+  // Each update is anchored to a physical odometer reading. Split the speed
+  // and fuel integrals there without inserting synthetic road vertices.
+  function drive(end: number, edge: EdgeCost) {
     if (end <= distance) return;
+    let pace = edge.meters ? edge.weight / edge.meters : 1;
+    let factor = edge.fuelFactor ?? 1;
+    const v = trip.vehicle;
+    const update = incidents[changed - 1];
+    const local =
+      update?.currentEdge && distance < update.currentEdge.end - 1e-7
+        ? update.currentEdge.level
+        : (edge.localTraffic ?? 'Clear');
+    const background = update?.traffic ?? v?.traffic ?? 'Clear';
+    const trafficLevel = traffic[local].speed < traffic[background].speed ? local : background;
+    if (update) {
+      const base = traffic[v?.traffic ?? 'Clear'];
+      const effective = traffic[trafficLevel];
+      pace = base.speed / effective.speed;
+      factor =
+        ((conditions[update.condition] / conditions[v?.condition ?? 'Excellent']) *
+          effective.efficiency) /
+        base.efficiency;
+    }
     const efficiency = mileage(trip, onBoard, factor);
-    fuel.push({ start: distance, liters, efficiency });
+    fuel.push({ start: distance, liters, efficiency, weight, pace, trafficLevel });
+    weight += (end - distance) * pace;
     liters += (end - distance) / 1000 / efficiency;
     distance = end;
   }
@@ -70,10 +99,11 @@ export function makeTimeline(
     }
     for (const [j, edge] of costs.entries()) {
       const end = distance + edge.meters;
-      const factor = edge.fuelFactor;
-
-      drive(end, factor);
-      weight += edge.weight;
+      while (changed < incidents.length && incidents[changed].distance <= end) {
+        drive(incidents[changed].distance, edge);
+        changed++;
+      }
+      drive(end, edge);
       const id = leg.path[j + 1];
       ids.push(id);
       path.push(points[id]);
@@ -85,8 +115,8 @@ export function makeTimeline(
     const deliveredBefore = delivered;
     const stoppedBefore = stopped;
     const visit = attempts[i];
-    stopped += stop ? (visit?.wait ?? trip.service * 60) : returnWait;
-    if (stop && (!visit || visit.outcome === 'delivered')) {
+    if (i < blockedFrom) stopped += stop ? (visit?.wait ?? trip.service * 60) : returnWait;
+    if (i < blockedFrom && stop && (!visit || visit.outcome === 'delivered')) {
       delivered++;
       const parcel = trip.stops[stop]?.weight_kg ?? 0;
       unloaded = roundKg(unloaded + parcel);
@@ -123,6 +153,8 @@ export function makeTimeline(
     attempts,
     rounds,
     returnWait,
+    blockedFrom,
+    incidents,
     delivered,
     trip,
     holds,
@@ -148,18 +180,18 @@ function baseCosts(leg: Route['legs'][number], points: Point[]): EdgeCost[] {
 }
 export type Timeline = ReturnType<typeof makeTimeline>;
 
-function locate({ path, offsets, weights }: Timeline, weight: number) {
+function locate({ path, offsets }: Timeline, distance: number) {
   let lo = 0,
     hi = path.length - 1;
   while (hi - lo > 1) {
     const mid = Math.floor((lo + hi) / 2);
-    if (weights[mid] <= weight) lo = mid;
+    if (offsets[mid] <= distance) lo = mid;
     else hi = mid;
   }
   const a = path[lo],
     b = path[hi];
-  const length = weights[hi] - weights[lo];
-  const ratio = length ? Math.min(1, Math.max(0, (weight - weights[lo]) / length)) : 0;
+  const length = offsets[hi] - offsets[lo];
+  const ratio = length ? Math.min(1, Math.max(0, (distance - offsets[lo]) / length)) : 0;
   const dy = b[0] - a[0],
     dx = b[1] - a[1];
   const point: Point = [a[0] + dy * ratio, a[1] + dx * ratio];
@@ -199,36 +231,44 @@ export function sample(timeline: Timeline, time: number, pendingIndex?: number) 
     : serving
       ? timeline.weights[leg.end]
       : (Math.max(0, raw - leg.stoppedBefore) * timeline.speed) / 3.6;
-  const position = timeline.path.length ? locate(timeline, weight) : null;
-  const distance = !leg
-    ? timeline.distance
-    : serving
-      ? leg.distance
-      : Math.min(leg.distance, position?.distance ?? 0);
-
-  const load =
-    !leg && trip.loop
-      ? 0
-      : roundKg(timeline.cargo.initial - (leg?.unloadedBefore ?? timeline.unloaded));
   let lo = 0,
     hi = timeline.fuel.length;
   while (hi - lo > 1) {
     const mid = Math.floor((lo + hi) / 2);
-    if (timeline.fuel[mid].start <= distance) lo = mid;
+    if (timeline.fuel[mid].weight <= weight + 1e-9) lo = mid;
     else hi = mid;
   }
   const segment = timeline.fuel[lo];
+  const distance = !leg
+    ? timeline.distance
+    : serving || !segment
+      ? leg.distance
+      : Math.min(leg.distance, segment.start + Math.max(0, weight - segment.weight) / segment.pace);
+  const position = timeline.path.length ? locate(timeline, distance) : null;
+  const load =
+    !leg && trip.loop
+      ? 0
+      : roundKg(timeline.cargo.initial - (leg?.unloadedBefore ?? timeline.unloaded));
   const liters = !leg
     ? timeline.liters
     : !trip.vehicle || !segment
       ? distance / 1000 / trip.efficiency
       : segment.liters + (distance - segment.start) / 1000 / segment.efficiency;
-  const efficiency = leg && !serving && segment ? segment.efficiency : mileage(trip, load);
+  const latest =
+    leg && !serving ? undefined : timeline.incidents.findLast((e) => e.at <= elapsed + 1e-6);
+  const vehicle =
+    latest && trip.vehicle
+      ? { ...trip.vehicle, condition: latest.condition, traffic: latest.traffic }
+      : trip.vehicle;
+  const efficiency =
+    leg && !serving && segment ? segment.efficiency : mileage({ ...trip, vehicle }, load);
   return {
     elapsed,
     visited: leg ? index : legs.length,
     load,
     efficiency,
+    trafficLevel: leg && !serving && segment ? segment.trafficLevel : (vehicle?.traffic ?? 'Clear'),
+    speed: serving || !leg || repair ? 0 : timeline.speed / (segment?.pace ?? 1),
     raw,
     repair,
     delivered,
@@ -249,6 +289,7 @@ export interface Player {
   visited: number;
   arrivedAt?: number;
   batchId?: string;
+  incidentCount?: number;
   auto: boolean;
   rate: Rate;
   elapsed: number;
@@ -310,6 +351,7 @@ export function advanceRoute(
       elapsed: review.split?.elapsed ?? timeline.legs[state.visited - 1].departure,
     };
   }
+  if (state.visited >= timeline.blockedFrom) return { ...state, phase: 'paused' };
   const leg = timeline.legs[state.visited];
   if (
     !state.auto &&
@@ -351,7 +393,10 @@ export function confirmPreview(state: Player, timeline: Timeline): Player {
   );
 }
 
-export type RunCheckpoint = Pick<Player, 'visited' | 'elapsed' | 'rate' | 'phase' | 'arrivedAt'>;
+export type RunCheckpoint = Pick<
+  Player,
+  'visited' | 'elapsed' | 'rate' | 'phase' | 'arrivedAt' | 'incidentCount'
+>;
 export function deliveryPlayer(
   timeline: Timeline,
   batchId: string,

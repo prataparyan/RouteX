@@ -1,0 +1,129 @@
+.issueList button:nth-child(2) svg:first-child,
+.repairStatus,
+.issueAction svg:first-child {
+  color: var(--orange);
+}
+.issueList button:nth-child(3) svg:first-child {
+  color: var(--accent);
+  background: var(--pale);
+}
+.issueForm label,
+.issueForm .outline {
+  display: block;
+  margin: 14px 0;
+}
+.issueForm .outline {
+  display: flex;
+  width: 100%;
+}
+.roadRules > div,
+.repairStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.roadRules h3 {
+  margin: 20px 0 10px;
+}
+.roadRules small,
+.repairStatus small {
+  display: block;
+}
+.repairStatus {
+  background: color-mix(in srgb, var(--orange) 10%, var(--paper));
+  border-radius: 14px;
+  padding: 16px;
+  border: none;
+  margin-bottom: 15px;
+}
+.repairStatus div {
+  flex: 1;
+}
+.repairStatus b {
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.repairStatus + dl dd {
+  font-variant-numeric: tabular-nums;
+}
+.incidentBoard details {
+  margin: 10px 0;
+  padding: 13px;
+  background: var(--soft);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.incidentBoard summary {
+  list-style: none;
+  cursor: pointer;
+  display: grid;
+  gap: 5px;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  font-size: 13px;
+}
+.incidentBoard summary b {
+  color: var(--green);
+}
+.incidentBoard summary b.urgent,
+.incidentAlert {
+  color: var(--orange);
+}
+.incidentBoard summary span,
+.incidentBoard summary small {
+  grid-column: 1/-1;
+}
+.incidentBoard summary small:last-child {
+  color: var(--accent);
+}
+.incidentHistory {
+  margin-top: 12px;
+}
+.issueAction {
+  color: var(--ink);
+}
+.handoff .routeAction + .issueAction {
+  margin-top: -5px;
+}
+.handoff .tripSpeed {
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  margin-top: 7px;
+}
+.handoff .incidentAlert {
+  margin: 8px 0;
+}
+@media (max-width: 480px) {
+  .repairStatus {
+    gap: 8px;
+    padding: 12px;
+  }
+  .repairStatus b {
+    font-size: 16px;
+  }
+}
+.rosterRight span:is([data-status='In repair'], [data-status='Awaiting access']) {
+  color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 12%, var(--paper));
+}
+@media (min-width: 801px) {
+  @container (min-width:700px) {
+    .canvas:has(.tripSpeed) .panel {
+      max-height: calc(100% - 98px);
+    }
+    .canvas:has(.tripSpeed) .zoombar {
+      right: 18px;
+    }
+  }
+}
+.batchIncidents > summary {
+  cursor: pointer;
+  margin-top: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}

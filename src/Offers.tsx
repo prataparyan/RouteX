@@ -1,3 +1,7 @@
+import { IncidentBoard } from './IncidentHistory.tsx';
+import { complete } from './manifest.ts';
+import { repairOf } from './incidents.ts';
+import type { Batch } from './matching.ts';
 import { useState, useEffect } from 'react';
 import { ArrowRight, Clock3, Timer, Truck, PackageOpen, Radio, CheckCircle2 } from 'lucide-react';
 import { kg } from './manifest.ts';
@@ -73,14 +77,33 @@ export function NextOffer({
   );
 }
 
-export function DispatchBoard({ data, offset }: { data: DispatchSummary; offset: number }) {
+export function DispatchBoard({
+  data,
+  offset,
+  batches,
+}: {
+  data: DispatchSummary;
+  offset: number;
+  batches: Batch[];
+}) {
   const { riders, unmatched } = data;
   const pending = riders.filter((r) => r.status === 'Offered').length;
-  const now = useTime(offset, pending > 0);
-  const active = riders.filter((r) => r.status === 'On route' || r.status === 'Reserved').length;
+  const affected = batches.filter((b) => b.incidents?.length && !complete(b));
+  const now = useTime(offset, pending > 0 || affected.some((b) => repairOf(b)));
+  const active = riders.filter((r) =>
+    ['On route', 'Reserved', 'In repair', 'Awaiting access'].includes(r.status),
+  ).length;
   const ready = riders.filter((r) => r.status === 'Available').length;
   const online = riders.filter((r) => r.online && r.status !== 'Inactive').length;
-  const rank = { Offered: 0, 'On route': 1, Reserved: 2, Available: 3, Inactive: 4 };
+  const rank = {
+    'In repair': -1,
+    'Awaiting access': -1,
+    Offered: 0,
+    'On route': 1,
+    Reserved: 2,
+    Available: 3,
+    Inactive: 4,
+  };
   const sorted = riders
     .slice()
     .sort((a, b) => rank[a.status] - rank[b.status] || (a.expiresAt ?? 0) - (b.expiresAt ?? 0));
@@ -107,6 +130,7 @@ export function DispatchBoard({ data, offset }: { data: DispatchSummary; offset:
           <span>Unmatched</span>
         </div>
       </div>
+      <IncidentBoard batches={affected} now={now} />
       <h3>Rider activity</h3>
       {!sorted.length && <p>Waiting for riders to go online.</p>}
       {sorted.map((r, i) => {

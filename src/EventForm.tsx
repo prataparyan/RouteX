@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { lazy, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -19,9 +19,11 @@ import {
   type Scenario,
   type Change,
 } from './dispatch.ts';
-import { traffic } from './manifest.ts';
+import type { traffic } from './manifest.ts';
+
 import { eta } from './format.ts';
-export type Selection = { kind: 'block' | 'traffic'; road?: number };
+export const TrafficEditor = lazy(() => import('./TrafficEditor.tsx'));
+export type Selection = { kind: 'block' | 'traffic'; road?: number; level?: keyof typeof traffic };
 export interface EventInput {
   snapshot: Snapshot;
   selected?: Selection;
@@ -35,7 +37,7 @@ const choices = [
   ['priority', 'Prioritize a customer', 'Deliver an existing package sooner.', Zap],
   ['cancel', 'Cancel delivery', 'Remove a pending stop from this trip.', PackageX],
   ['block', 'Block a road', 'Close a road section in both directions.', Ban],
-  ['traffic', 'Introduce traffic', 'Change congestion on a road ahead.', TrafficCone],
+  ['traffic', 'Update traffic', 'Add, reduce or clear congestion.', TrafficCone],
   ['repair', 'Vehicle breakdown', 'Stop the vehicle for a timed repair.', Wrench],
 ] as const;
 
@@ -51,13 +53,26 @@ export function EventForm({
   const [kind, setKind] = useState<Incident['kind'] | undefined>(selected?.kind);
   const queue = pending(snapshot);
   const roads = useMemo(() => upcomingRoads(snapshot), [snapshot]);
-  const options = roads.filter((r) => kind !== 'traffic' || !r.slowed);
   const choice = choices.find((c) => c[0] === kind);
   const [which, select] = useState(0);
   const customer = queue[which];
-  const { frame, timeline } = snapshot;
-  const base = traffic[timeline.trip.vehicle?.traffic ?? 'Clear'];
-  const levels = Object.entries(traffic).filter(([, v]) => v.speed < base.speed);
+  const { frame } = snapshot;
+  if (kind === 'traffic')
+    return (
+      <TrafficEditor
+        preview
+        snapshot={snapshot}
+        selected={selected}
+        busy={busy}
+        pick={pick}
+        resetError={resetError}
+        apply={apply}
+        back={() => {
+          setKind(undefined);
+          resetError();
+        }}
+      />
+    );
   if (!choice)
     return (
       <>
@@ -70,12 +85,9 @@ export function EventForm({
             const disabled =
               (key === 'priority' || key === 'cancel') && !queue.length
                 ? 'No pending deliveries'
-                : key === 'traffic' && !levels.length
-                  ? 'Already at severe congestion'
-                  : (key === 'block' && !roads.length) ||
-                      (key === 'traffic' && !roads.some((r) => !r.slowed))
-                    ? 'No eligible roads ahead'
-                    : '';
+                : key === 'block' && !roads.length
+                  ? 'No eligible roads ahead'
+                  : '';
             return (
               <button
                 key={key}
@@ -106,12 +118,6 @@ export function EventForm({
     const data = new FormData(e.currentTarget);
     if (kind === 'cancel' || kind === 'priority') apply({ kind, stop: customer.stop });
     if (kind === 'block') apply({ kind, road: Number(data.get('road')) });
-    if (kind === 'traffic')
-      apply({
-        kind,
-        road: Number(data.get('road')),
-        level: data.get('level') as 'Moderate' | 'Heavy' | 'Severe',
-      });
     if (kind === 'repair') apply({ kind, minutes: Number(data.get('minutes')) });
   }
   const Icon = choice[3];
@@ -147,42 +153,25 @@ export function EventForm({
           </p>
         </>
       )}
-      {(kind === 'block' || kind === 'traffic') && (
+      {kind === 'block' && (
         <>
           <label>
             Upcoming road section
             <select name="road" defaultValue={selected?.road} onChange={resetError}>
-              {options.map((r) => (
+              {roads.map((r) => (
                 <option key={r.road} value={r.road}>
                   {r.name} · {Math.round(r.distance)} m ahead
                 </option>
               ))}
             </select>
           </label>
-          {kind === 'traffic' && (
-            <label>
-              Congestion
-              <select
-                name="level"
-                defaultValue={levels.some(([k]) => k === 'Heavy') ? 'Heavy' : levels[0]?.[0]}
-              >
-                {levels.map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {k} · {v.speed * 100}% speed · {v.efficiency * 100}% mileage
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <button className="outline" type="button" onClick={() => pick({ kind })}>
             <MousePointer2 />
             Choose on map
           </button>
           <p>
-            {kind === 'block'
-              ? 'Both directions will close on this section.'
-              : 'Traffic reduces speed and mileage only on this section.'}{' '}
-            The vehicle finishes its current segment before it can turn.
+            Both directions will close on this section. The vehicle finishes its current segment
+            before it can turn.
           </p>
         </>
       )}
