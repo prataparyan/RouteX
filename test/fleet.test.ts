@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import {
   expiresAfter,
-  matchFor,
+  dispatch,
+  maximumMatching,
+  type VehicleEntry,
   neighbourhoods,
   rejection,
   roster,
@@ -30,6 +32,12 @@ function sample(): DispatchPool {
     batches: [],
   };
   return { pool, owners: {} };
+}
+function matchFor(s: DispatchPool, riders: VehicleEntry[], key: string, capacity: number) {
+  const group = riders.some((r) => r.id === key)
+    ? riders
+    : [...riders, { id: key, capacity, name: key, declined: [] }];
+  return { status: dispatch(s, group).get(key)! };
 }
 const van = { id: 'van', name: 'Delivery van', capacity: 100, declined: [] };
 test('in an independent neighbourhood, the smaller rider can still take an intact 40 kg batch', () => {
@@ -85,4 +93,95 @@ test('expired and offline profiles cannot be revived by a stale heartbeat', (t) 
   fleet.offline(van.id);
   assert.equal(fleet.pulse(van.id), false);
   assert.deepEqual(fleet.online(), []);
+});
+
+test('global matching reserves the scarce 50 kg fit even when both riders rank 30 kg first', () => {
+  const state = sample();
+  state.pool.trip.stops.pop();
+  [10, 10, 10, 50].forEach((w, i) => (state.pool.trip.stops[i + 1].weight_kg = w));
+  const scooter = { ...van, id: 'a', capacity: 30, since: 2000 };
+  const bike = { ...van, id: 'b', capacity: 50, since: 1000 };
+  const result = dispatch(state, [bike, scooter], new Map([['b', '1,2,3']]));
+  assert.deepEqual(result.get('a')?.offer?.ids, [1, 2, 3]);
+  assert.deepEqual(result.get('b')?.offer?.ids, [4]);
+});
+test('equal vehicles favor the longest waiting rider independent of arrival in the array', () => {
+  const s = sample();
+  s.pool.trip.stops.length = 4;
+  const a = { ...van, id: 'a', since: 2 },
+    b = { ...van, id: 'b', since: 1 };
+  const offers = dispatch(s, [a, b]);
+  assert.equal(offers.get('b')?.offer?.weight, 100);
+  assert.equal(offers.get('a')?.standby, true);
+  assert.equal(offers.get('a')?.offer, undefined);
+});
+test('maximum cardinality precedes cost, with reverse paths and disconnected riders', () => {
+  assert.deepEqual(
+    maximumMatching([
+      [0n, 15n],
+      [1n, null],
+      [null, null],
+    ]),
+    [1, 0, -1],
+  );
+  assert.deepEqual(
+    maximumMatching([
+      [2n, 3n],
+      [1n, 15n],
+    ]),
+    [1, 0],
+  );
+  assert.deepEqual(maximumMatching([]), []);
+});
+test('two smaller vehicles get distinct offers and cannot plan over the other offer', () => {
+  const state = sample();
+  state.pool.trip.stops.length = 4;
+  const results = dispatch(state, [
+    { ...van, id: 'a', capacity: 40 },
+    { ...van, id: 'b', capacity: 40 },
+  ]);
+  const a = results.get('a')!,
+    b = results.get('b')!;
+  assert.ok(a.offer && b.offer);
+  assert.ok(a.offer.ids.every((id) => !b.ids.includes(id)));
+  assert.ok(b.offer.ids.every((id) => !a.ids.includes(id)));
+});
+
+test('the assignment solver matches exhaustive search on small irregular fleets', () => {
+  let seed = 31;
+  function next() {
+    seed = (seed * 48271) % 2147483647;
+    return seed;
+  }
+  for (let sample = 0; sample < 60; sample++) {
+    const n = 1 + (next() % 5),
+      m = 1 + (next() % 5);
+    const costs = Array.from({ length: n }, () =>
+      Array.from({ length: m }, () => (next() % 3 === 0 ? null : BigInt(next() % 17))),
+    );
+    const actual = maximumMatching(costs);
+    const taken = actual.filter((j) => j !== -1);
+    assert.equal(taken.length, new Set(taken).size);
+    let bestCount = -1,
+      bestCost = 0n;
+    function visit(i: number, mask: number, count: number, cost: bigint) {
+      if (i === n) {
+        if (count > bestCount || (count === bestCount && cost < bestCost)) {
+          bestCount = count;
+          bestCost = cost;
+        }
+        return;
+      }
+      visit(i + 1, mask, count, cost);
+      costs[i].forEach((v, j) => {
+        if (v !== null && !(mask & (1 << j))) visit(i + 1, mask | (1 << j), count + 1, cost + v);
+      });
+    }
+    visit(0, 0, 0, 0n);
+    assert.equal(taken.length, bestCount);
+    assert.equal(
+      actual.reduce((c, j, i) => (j < 0 ? c : c + costs[i][j]!), 0n),
+      bestCost,
+    );
+  }
 });

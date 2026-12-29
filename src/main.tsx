@@ -1,3 +1,4 @@
+import { DispatchBoard, NextOffer } from './Offers.tsx';
 import { useState, useMemo, useRef, useEffect, type FormEvent, type ReactNode } from 'react';
 import type { Feature, LineString, Point } from 'geojson';
 import type { RouteMode, RouteResult, Stop, StreetData } from '../shared.ts';
@@ -96,7 +97,7 @@ import './planning.css';
 type Modal =
   | {
       kind:
-        | 'trips'
+        | 'dispatch'
         | 'priority'
         | 'attempts'
         | 'report'
@@ -106,6 +107,7 @@ type Modal =
         | 'vehicle'
         | 'start';
     }
+  | { kind: 'trips'; offerId: string }
   | { kind: 'confirm'; handover: string }
   | { kind: 'details'; index: number }
   | { kind: 'inject'; selected?: Selection }
@@ -118,6 +120,7 @@ type Modal =
 
 const headings: Record<Modal['kind'], string> = {
   trips: 'Multi-trip plan',
+  dispatch: 'Dispatch overview',
   priority: 'Customer priority',
   activity: 'Batch activity',
   attempts: 'Attempt history',
@@ -181,7 +184,13 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   const [draft, setData, saved] = useStore('routex-' + geo.date, defaults);
   const matching = useAssignment('routex-pool-' + geo.date);
   const { job, partner, stored, role, pool, profile, suggested, offer, remaining } = matching;
-  const held = partner && !job && !remaining.length && !!matching.match?.held.length;
+  const ticket = matching.match?.ticket;
+  const held =
+    !matching.match?.standby &&
+    partner &&
+    !job &&
+    !remaining.length &&
+    !!matching.match?.held.length;
   const shown = useMemo(
     () =>
       held && matching.match
@@ -333,6 +342,13 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
   }
   const visited = frame?.visited ?? 0;
   const done = playback.player.phase === 'finished';
+  function reviewNext() {
+    if (active?.planned && ticket && remaining.length && profile)
+      open({ kind: 'trips', offerId: ticket.offerId });
+    else close();
+    matching.another();
+    playback.reset('optimized');
+  }
   const showReport = () => open({ kind: done ? 'report' : 'attempts' });
   useEffect(() => {
     if (done && timeline?.attempts.length) open({ kind: 'report' });
@@ -580,11 +596,12 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
     });
   }
   function accept() {
-    if (!pool || !offer || !profile || !route) return;
+    if (!pool || !offer || !profile || !route || !ticket) return;
     const { name, vehicle, price, speed, efficiency } = profile;
     return operate(
       {
         action: 'accept',
+        offerId: ticket.offerId,
         pool: pool.id,
         ids: offer.ids,
         rider: { name, vehicle, price, speed, efficiency },
@@ -862,7 +879,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                       ? 'My deliveries'
                       : offer
                         ? 'Suggested'
-                        : held
+                        : held || matching.match?.standby
                           ? 'In review'
                           : 'Available'
                     : 'Packages'}{' '}
@@ -1098,7 +1115,11 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   <p>
                     {held
                       ? 'Waiting for a one-trip decision'
-                      : remaining.length + ' available to you'}
+                      : matching.inactive
+                        ? 'Offers paused'
+                        : matching.match?.standby && !offer
+                          ? 'Waiting for a match'
+                          : remaining.length + ' available to you'}
                     {offer ? ' · ' + offer.ids.length + ' suggested' : ''}
                   </p>
                 </>
@@ -1176,7 +1197,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                               ? 'Batch preview'
                               : held
                                 ? 'One-trip offers'
-                                : 'Available stops'}
+                                : matching.match?.standby
+                                  ? 'Waiting for a match'
+                                  : 'Available stops'}
                         <span>·</span>
                         {start}
                       </div>
@@ -1238,6 +1261,10 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 <WarehousePanel
                   pool={pool}
                   readyRiders={matching.ready}
+                  pending={
+                    matching.dispatch?.riders.filter((r) => r.status === 'Offered').length ?? 0
+                  }
+                  dispatch={() => open({ kind: 'dispatch' })}
                   upload={() => importCSV()}
                   publish={() => publish(draft)}
                   details={() => open({ kind: 'activity' })}
@@ -1250,14 +1277,18 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                 <PartnerPanel
                   profile={profile}
                   offer={offer}
+                  deadline={matching.deadline}
+                  inactive={matching.inactive}
+                  missLimit={matching.dispatch?.missLimit ?? 2}
                   choose={() => open({ kind: 'vehicle' })}
                   plan={
                     profile &&
                     matching.match &&
+                    ticket &&
                     !matching.match.single &&
                     remaining.length &&
                     (!offer || remaining.length > offer.ids.length)
-                      ? () => open({ kind: 'trips' })
+                      ? () => open({ kind: 'trips', offerId: ticket.offerId })
                       : undefined
                   }
                   accept={accept}
@@ -1265,8 +1296,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   reject={() =>
                     pool &&
                     offer &&
+                    ticket &&
                     availability(
-                      { action: 'decline', pool: pool.id, ids: offer.ids },
+                      { action: 'decline', pool: pool.id, ids: offer.ids, offerId: ticket.offerId },
                       'Batch declined. We’ll check for other matches.',
                     )
                   }
@@ -1290,13 +1322,9 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   confirm={askForConfirmation}
                   playback={playback}
                   startMinutes={startMinutes}
-                  moreTrips={!!active.planned && !!matching.match && remaining.length > 0}
-                  another={() => {
-                    if (active.planned && matching.match && remaining.length && profile)
-                      open({ kind: 'trips' });
-                    matching.another();
-                    playback.reset('optimized');
-                  }}
+                  deadline={matching.deadline}
+                  moreTrips={!!active.planned && !!ticket && remaining.length > 0}
+                  another={reviewNext}
                 />
               )}
               {!adding && !picking && result && canDrive && !active && (
@@ -1443,25 +1471,32 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
             if (!busy) close();
           }}
         >
-          {modal.kind === 'trips' && (!matching.match || !remaining.length || job) && (
-            <>
-              <p>
-                {matching.match?.held.length
-                  ? 'An available rider can take this batch in one trip. Split trips will reopen if all eligible riders decline or become unavailable.'
-                  : 'Availability changed. Review the latest offers.'}
-              </p>
-              <button className="primary planAction" onClick={close}>
-                Back to matching
-              </button>
-            </>
+          {modal.kind === 'dispatch' && matching.dispatch && (
+            <DispatchBoard data={matching.dispatch} offset={matching.offset} />
           )}
+          {modal.kind === 'trips' &&
+            (modal.offerId !== ticket?.offerId || !matching.match || !remaining.length || job) && (
+              <>
+                <p>
+                  {matching.match?.held.length
+                    ? 'A rider can take this batch in one trip. Split trips reopen if all eligible riders decline, time out or become unavailable.'
+                    : 'This offer expired or changed. Review your latest match.'}
+                </p>
+                <button className="primary planAction" onClick={close}>
+                  Back to matching
+                </button>
+              </>
+            )}
           {modal.kind === 'trips' &&
             pool &&
             profile &&
             !job &&
             matching.match &&
+            ticket &&
+            modal.offerId === ticket.offerId &&
             remaining.length > 0 && (
               <TripPlanner
+                deadline={matching.deadline}
                 firstTrip={1 + matching.owned.filter((b) => b.planned && complete(b)).length}
                 geo={geo}
                 pool={pool}
@@ -1474,6 +1509,7 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
                   operate(
                     {
                       action: 'accept',
+                      offerId: ticket.offerId,
                       pool: pool.id,
                       rider: { name, vehicle, speed, efficiency, price },
                       ids: plan.trips[0].ids,
@@ -1628,6 +1664,13 @@ function App({ geo, defaults }: { geo: StreetData; defaults: Trip }) {
           )}
           {modal.kind === 'report' && timeline && (
             <>
+              {active && ticket && (
+                <NextOffer
+                  deadline={matching.deadline}
+                  review={reviewNext}
+                  planned={!!active.planned}
+                />
+              )}
               <TripReport timeline={timeline} preview={!active} />
               {active && <RiderSummary batches={matching.owned} />}
             </>

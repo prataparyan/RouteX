@@ -356,17 +356,11 @@ details[open] > summary svg {
   font-weight: 400;
 }
 
-.fleetCount,
 .heldLoad {
   display: flex;
   align-items: center;
   gap: 9px;
   color: var(--accent);
-}
-.fleetCount {
-  font-size: 12px;
-  font-weight: 650;
-  margin: 0 0 12px;
 }
 .heldLoad {
   margin-top: 15px;
@@ -403,4 +397,263 @@ details[open] > summary svg {
 .sOnetrip {
   background: var(--pale);
   color: var(--accent);
+}
+
+/* Dispatch and rider decision times stay separate from the trip controls. */
+.handoff .openDispatch {
+  color: var(--accent);
+  background: var(--pale);
+}
+.offerTime {
+  --timer-color: var(--accent);
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--timer-color);
+  background: var(--pale);
+  margin: 12px 0;
+  padding: 11px 12px;
+  font-size: 13px;
+  font-weight: 650;
+  border-radius: 12px;
+}
+.offerTime svg {
+  width: 17px;
+  height: 17px;
+}
+.offerTime strong {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.offerTime.ending {
+  --timer-color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 9%, var(--paper));
+}
+.timeTrack {
+  grid-column: 1/-1;
+  height: 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--timer-color) 14%, transparent);
+  overflow: hidden;
+}
+.timeTrack > div {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--timer-color);
+}
+.missNotice {
+  display: block;
+  color: var(--orange);
+}
+.nextOffer {
+  width: 100%;
+}
+.nextOffer button {
+  width: 100%;
+}
+.tripPlanner .offerTime {
+  margin: 0 0 15px;
+}
+dialog:has(.dispatchBoard) {
+  width: 535px;
+}
+.dispatchBoard {
+  font-size: 14px;
+}
+.boardIntro,
+.allCovered,
+.rosterRight small,
+.unmatched {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.boardIntro {
+  font-weight: 600;
+  color: var(--green);
+  margin: 0 0 16px;
+}
+.boardIntro svg,
+.allCovered svg {
+  width: 17px;
+  height: 17px;
+}
+.boardFigures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.boardFigures > div {
+  padding: 15px 12px;
+  border-radius: 14px;
+  background: var(--soft);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 7px;
+}
+.boardFigures svg {
+  width: 19px;
+  height: 19px;
+  color: var(--accent);
+}
+.boardFigures > div:nth-child(2) svg {
+  color: var(--green);
+}
+.boardFigures > div:nth-child(3) svg {
+  color: var(--orange);
+}
+.boardFigures b {
+  font:
+    700 22px 'Space Grotesk Variable',
+    sans-serif;
+  grid-column: 1;
+  grid-row: 1;
+}
+.boardFigures span {
+  grid-column: 1/-1;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.dispatchBoard h3 {
+  margin: 22px 0 5px;
+  font-size: 15px;
+}
+.rosterRow {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 11px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+.riderInitial {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--pale);
+}
+.rosterRow strong,
+.unmatched strong,
+.rosterRow small,
+.unmatched small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.rosterRow small {
+  margin-top: 3px;
+}
+.rosterRight {
+  text-align: right;
+}
+.rosterRight [data-status] {
+  display: inline-block;
+  border-radius: 14px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--soft);
+}
+.rosterRight [data-status='Offered'],
+.rosterRight [data-status='Reserved'] {
+  color: var(--accent);
+  background: var(--pale);
+}
+.rosterRight [data-status='On route'],
+.rosterRight [data-status='Available'] {
+  background: var(--mint);
+  color: var(--green);
+}
+.rosterRight small {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.rosterRight small.urgentTime {
+  color: var(--orange);
+  font-weight: 700;
+}
+.rosterRight svg {
+  width: 13px;
+  height: 13px;
+}
+.unmatched {
+  gap: 12px;
+  margin-top: 9px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.unmatched svg {
+  color: var(--orange);
+  flex: none;
+}
+.unmatched b {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.allCovered {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--green);
+  margin-top: 18px;
+}
+@media (max-width: 490px) {
+  .dialog:has(.dispatchBoard) {
+    padding: 18px;
+  }
+  .rosterRow {
+    gap: 8px;
+    grid-template-columns: 31px minmax(0, 1fr) auto;
+  }
+  .riderInitial {
+    width: 31px;
+    height: 31px;
+  }
+  .boardFigures > div {
+    padding: 10px 8px;
+    gap: 4px;
+  }
+  .boardFigures {
+    gap: 6px;
+  }
+  .boardFigures span {
+    font-size: 11px;
+  }
+}
+@media (min-width: 801px) {
+  .warehousePanel,
+  .fleetPanel {
+    max-height: calc(100% - 48px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+
+.dialog .nextOffer {
+  margin: 0 0 16px;
+}
+@media (max-width: 800px) {
+  .canvas:has(.fleetPanel .offerTime) .mapArea {
+    min-height: 190px;
+    height: clamp(200px, calc(100dvh - 558px), 390px);
+  }
+  .canvas:has(.fleetPanel .routeAction) .mapArea {
+    height: clamp(190px, calc(100dvh - 606px), 380px);
+  }
+  .fleetPanel .offerTime {
+    margin: 9px 0;
+    padding: 9px 11px;
+  }
+  .fleetPanel .nearby {
+    margin: 8px 0;
+  }
 }

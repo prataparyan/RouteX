@@ -1,3 +1,4 @@
+import { useOfferTime, type Deadline } from './Offers.tsx';
 import { useState, useEffect, useMemo } from 'react';
 import {
   ArrowLeft,
@@ -133,8 +134,10 @@ export function TripPlanner({
   changeVehicle,
   busy,
   firstTrip,
+  deadline,
 }: {
   firstTrip: number;
+  deadline: Deadline;
   pool: Pool;
   rider: Profile;
   remaining: number[];
@@ -143,13 +146,19 @@ export function TripPlanner({
   changeVehicle: () => void;
   busy: boolean;
 }) {
+  const { expired, display } = useOfferTime(deadline);
   const basis = signature(remaining);
   const [answer, set] = useState<{ body: string; plan?: TripPlan; error?: string }>();
   const [revision, retry] = useState(0);
   const [expanded, expand] = useState<number>();
 
   const { key, ...profile } = rider;
-  const body = JSON.stringify({ pool: pool.id, basis, rider: profile });
+  const body = JSON.stringify({
+    pool: pool.id,
+    basis,
+    rider: profile,
+    offerId: deadline.ticket?.offerId,
+  });
   useEffect(() => {
     const controller = new AbortController();
     set(undefined);
@@ -191,6 +200,7 @@ export function TripPlanner({
   const packages = trips.reduce((s, t) => s + t.ids.length, 0);
   return (
     <div className="tripPlanner">
+      {display}
       <div className="planHeader">
         <Truck />
         <div>
@@ -322,7 +332,11 @@ export function TripPlanner({
                 ? 'Accepting reserves one trip. Other riders can claim later packages. Review the updated plan after each return.'
                 : 'Accepting reserves this batch for you.'}
             </small>
-            <button className="primary planAction" disabled={busy} onClick={() => accept(plan)}>
+            <button
+              className="primary planAction"
+              disabled={busy || expired}
+              onClick={() => accept(plan)}
+            >
               {busy ? 'Checking availability…' : 'Accept trip ' + firstTrip}
               <ArrowRight />
             </button>

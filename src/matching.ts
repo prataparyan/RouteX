@@ -29,7 +29,32 @@ export interface Pool {
   trip: Trip;
   batches: Batch[];
 }
+export interface Ticket {
+  offerId: string;
+  expiresAt: number;
+  createdAt: number;
+}
+export interface DispatchRow {
+  name: string;
+  vehicle: string;
+  capacity: number;
+  status: 'Offered' | 'Available' | 'Reserved' | 'On route' | 'Inactive';
+  online: boolean;
+  weight?: number;
+  count?: number;
+  expiresAt?: number;
+}
+export interface DispatchSummary {
+  riders: DispatchRow[];
+  unmatched: { weight: number; count: number; area: string }[];
+  warningSeconds: number;
+  missLimit: number;
+}
 export interface MatchStatus {
+  ticket?: Ticket;
+  missed?: number;
+  standby?: boolean;
+
   ids: number[];
   offer?: Offer;
   single: boolean;
@@ -39,10 +64,13 @@ export interface MatchStatus {
 export type Availability =
   | { action: 'online'; rider: Rider }
   | { action: 'offline' | 'review' | 'pulse' }
-  | { action: 'decline'; pool: string; ids: number[] };
+  | { action: 'decline'; offerId: string; pool: string; ids: number[] };
 export interface PoolView {
   match?: MatchStatus;
   ready?: number;
+  inactive?: boolean;
+  dispatch?: DispatchSummary;
+  serverNow?: number;
   pool: Pool | null;
   mine?: string;
   owned?: string[];
@@ -53,6 +81,7 @@ export type Command =
   | { action: 'append'; pool: string; count: number; trip: Trip }
   | {
       action: 'accept';
+      offerId: string;
       pool: string;
       ids: number[];
       rider: Rider;

@@ -1,4 +1,5 @@
-import { matchFor, roster, rejection, type DispatchPool } from './fleet.ts';
+import type { DispatchPool } from './fleet.ts';
+import { offerDesk, type OfferOptions } from './offers.ts';
 import { planTrips } from './planner.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -7,6 +8,7 @@ import { isRecord, type RouteResult } from './shared.ts';
 import { requireInput as check } from './runtime.ts';
 import {
   assign,
+  drivingSpeed,
   complete,
   confirmStop,
   history,
@@ -186,6 +188,7 @@ export function poolApi(
   app: Express,
   file: string,
   compute: (input: unknown) => Promise<RouteResult>,
+  options: OfferOptions = {},
 ) {
   const db = new DatabaseSync(file);
   db.exec(
@@ -197,25 +200,12 @@ export function poolApi(
     const row = query.get();
     return row ? JSON.parse(String(row.state)) : undefined;
   }
-  const fleet = roster(db);
-  function allocation(s: State, key: string, rider: Rider) {
-    const list = fleet.online();
-    const registered = list.find((v) => v.id === key);
-    const cap = rider.vehicle.availableKg!;
-    conflict(
-      !registered || (registered.capacity === cap && registered.name === rider.vehicle.name),
-      'Your vehicle settings changed. Review the latest offer.',
-    );
-    return matchFor(s, list, key, cap);
-  }
+  const desk = offerDesk(db, read, options);
+  const { fleet, now } = desk;
   function view(s: State | undefined, key?: string): PoolView {
     if (!s) return { pool: null };
-    const busy = new Set(s.pool.batches.filter((b) => !complete(b)).map((b) => s.owners[b.id]));
-    const idle = fleet.online().filter((v) => !busy.has(v.id));
-    const mine = idle.find((v) => v.id === key);
     return {
-      ready: idle.length,
-      match: mine ? matchFor(s, idle, mine.id, mine.capacity).status : undefined,
+      ...desk.info(s, key),
       pool: s.pool,
       excluded: key ? s.excluded?.[key] : undefined,
       owned: s.pool.batches.filter((b) => s.owners[b.id] === key).map((b) => b.id),
@@ -229,47 +219,70 @@ export function poolApi(
     const key = req.get('X-RouteX-Rider');
     const input: unknown = req.body;
     check(key && /^[0-9a-f-]{36}$/i.test(key) && isRecord(input), 'Choose a rider session.');
+    desk.snapshot();
     if (input.action === 'pulse') {
       res.json({ online: fleet.pulse(key) });
       return;
     }
-    const s = read();
-    conflict(s, 'The warehouse has not uploaded packages yet.');
-    if (input.action === 'offline') fleet.offline(key);
-    else if (input.action === 'online') {
-      const rider = parseRider(input.rider);
-      const error = vehicleError(batchTrip(s.pool, [], rider));
-      check(!error, error);
-      conflict(
-        !s.pool.batches.some((b) => s.owners[b.id] === key && !complete(b)),
-        'Finish or release your current batch first.',
-      );
-      fleet.save({
-        id: key,
-        name: rider.vehicle.name,
-        capacity: rider.vehicle.availableKg!,
-        declined: [],
-      });
-    } else {
-      const entry = fleet.online().find((v) => v.id === key);
-      conflict(entry, 'Go online to see the latest offers.');
-      if (input.action === 'review') entry.declined = [];
-      else if (input.action === 'decline') {
-        const offer = view(s, key).match?.offer;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const s = read();
+      conflict(s, 'The warehouse has not uploaded packages yet.');
+      const entries = desk.reconcile(s).entries;
+      const entry = entries.find((v) => v.id === key);
+      if (input.action === 'offline') fleet.offline(key);
+      else if (input.action === 'online') {
+        const rider = parseRider(input.rider);
+        const trip = batchTrip(s.pool, [], rider);
+        const error = vehicleError(trip);
+        check(!error, error);
         conflict(
-          input.pool === s.pool.id &&
-            offer &&
-            Array.isArray(input.ids) &&
-            input.ids.every(Number.isInteger) &&
-            signature(offer.ids) === signature(input.ids),
-          'This batch changed. Review your new suggestion.',
+          !s.pool.batches.some((b) => s.owners[b.id] === key && !complete(b)),
+          'Finish or release your current batch first.',
         );
-        entry.declined.push(rejection(s.pool, offer.ids));
-      } else check(false, 'Unknown availability action.');
-      fleet.save(entry);
+        const current = entry && !entry.inactive ? entry : undefined;
+        fleet.save({
+          id: key,
+          name: rider.vehicle.name,
+          capacity: rider.vehicle.availableKg!,
+          rider: rider.name,
+          speed: drivingSpeed(trip),
+          since: current?.since ?? now(),
+          declined: current?.declined ?? [],
+          misses: current?.misses ?? 0,
+        });
+      } else {
+        conflict(entry && !entry.inactive, 'Go online to see the latest offers.');
+        if (input.action === 'review') {
+          entry.declined = [];
+          fleet.save(entry);
+        } else if (input.action === 'decline') {
+          const { rider, offer, ticket } = desk.validate(s, key, input.offerId);
+          conflict(
+            input.pool === s.pool.id &&
+              Array.isArray(input.ids) &&
+              input.ids.every(Number.isInteger) &&
+              signature(offer.ids) === signature(input.ids),
+            'This batch changed. Review your new suggestion.',
+          );
+          desk.respond(rider, s, ticket, offer.ids, 'rejected');
+        } else check(false, 'Unknown availability action.');
+      }
+      desk.commit(desk.reconcile(s));
+      res.json(view(s, key));
+    } catch (error) {
+      if (db.isTransaction !== false) db.exec('ROLLBACK');
+      throw error;
     }
-    res.json(view(s, key));
   });
+  function sameVehicle(entry: { name: string; capacity: number; rider?: string }, rider: Rider) {
+    conflict(
+      entry.capacity === rider.vehicle.availableKg &&
+        entry.name === rider.vehicle.name &&
+        (!entry.rider || entry.rider === rider.name),
+      'Your vehicle settings changed. Review the latest offer.',
+    );
+  }
   // A preview never reserves parcels. Acceptance repeats the calculation and
   // verifies the same available package IDs inside the write transaction.
   async function preview(input: Record<string, unknown>, key: string, compare: boolean) {
@@ -282,12 +295,18 @@ export function poolApi(
     const rider = parseRider(input.rider);
     const error = vehicleError(batchTrip(s.pool, [], rider));
     check(!error, error);
-    const { status } = allocation(s, key, rider);
-    const ids = status.ids;
+    const { matches, entries } = desk.snapshot();
+    const status = matches.get(key),
+      entry = entries.find((v) => v.id === key);
     conflict(
-      ids.length || !status.held.length,
-      'A rider can carry this batch in one trip. Waiting for their decision.',
+      entry &&
+        status?.ticket &&
+        status.ticket.offerId === input.offerId &&
+        now() < status.ticket.expiresAt,
+      'The offer changed. Return to matching.',
     );
+    sameVehicle(entry, rider);
+    const ids = status.ids;
     conflict(
       input.basis === signature(ids),
       'Available packages changed. Review the refreshed trips.',
@@ -386,6 +405,7 @@ export function poolApi(
         visit.totals = { meters: t.distance, seconds: t.seconds, liters: t.liters, cost: t.cost };
       }
     }
+    desk.snapshot();
     db.exec('BEGIN IMMEDIATE');
     try {
       let s = read();
@@ -398,7 +418,21 @@ export function poolApi(
           !s || !hasActive(s.pool),
           'Finish or release all active batches before replacing this pool.',
         );
-        s = { pool: { id: randomUUID(), revision: 0, trip: upload, batches: [] }, owners: {} };
+        s = {
+          pool: { id: randomUUID(), revision: 0, trip: upload, batches: [] },
+          owners: {},
+          arrivals: {},
+        };
+        const time = now();
+        upload.stops.forEach((_, i) => {
+          s!.arrivals![i] = time;
+        });
+        for (const e of fleet.online()) {
+          if (e.declined.length) {
+            e.declined = [];
+            fleet.save(e);
+          }
+        }
       } else {
         conflict(s, 'The warehouse has not uploaded packages yet.');
         const { pool, owners } = s;
@@ -426,6 +460,9 @@ export function poolApi(
               const owner = owners[b.id];
               excluded[owner] = [...(excluded[owner] ?? []), ...extra];
             }
+          const time = now(),
+            arrivals = (s.arrivals ??= {});
+          extra.forEach((i) => (arrivals[i] = time));
           pool.trip.stops.push(...added);
         } else if (input.action === 'accept') {
           conflict(input.pool === pool.id, 'This pool has changed. Review the new suggestion.');
@@ -439,19 +476,18 @@ export function poolApi(
             Array.isArray(ids) && ids.length > 0 && ids.length <= 50 && ids.every(Number.isInteger),
             'Invalid batch.',
           );
-          const { status, offers } = allocation(s, key, rider);
-          const candidates = status.ids;
-          const offer = first
-            ? input.basis === signature(candidates) && signature(first.ids) === signature(ids)
-              ? first
-              : undefined
-            : offers.find((o) => signature(o.ids) === signature(ids));
+          const valid = vehicleError(batchTrip(pool, [], rider));
+          check(!valid, valid);
+          const ticket = desk.validate(s, key, input.offerId);
+          sameVehicle(ticket.rider, rider);
+          const candidates = ticket.match.ids;
+          const offer = first ?? ticket.offer;
           conflict(
-            offer,
-            status.held.some((batch) => batch.ids.some((id) => ids.includes(id)))
-              ? 'An available rider can carry this entire batch. Review the latest offers.'
-              : 'This batch is no longer available. Review the latest suggestion.',
+            signature(offer.ids) === signature(ids) &&
+              (!first || input.basis === signature(candidates)),
+            'This offer changed. Review the latest suggestion.',
           );
+          desk.respond(ticket.rider, s, ticket.ticket, offer.ids, 'accepted');
           const trip = batchTrip(pool, offer.ids, rider);
           if (first) trip.loop = first.loop;
           const error = vehicleError(trip);
@@ -503,11 +539,18 @@ export function poolApi(
         }
         pool.revision++;
       }
+      if (input.action === 'release' || (visit && complete(visit))) {
+        const entry = fleet.online().find((v) => v.id === key);
+        if (entry) {
+          entry.since = now();
+          fleet.save(entry);
+        }
+      }
       put.run(JSON.stringify(s));
-      db.exec('COMMIT');
+      desk.commit(desk.reconcile(s));
       res.json(view(s, key));
     } catch (error) {
-      db.exec('ROLLBACK');
+      if (db.isTransaction !== false) db.exec('ROLLBACK');
       throw error;
     }
   });

@@ -37,6 +37,35 @@ export function useAssignment(key: string) {
   );
   const [partner, switchRole] = useState(() => read(key + '-partner', false, true));
   const [view, setView] = useState<PoolView>();
+  const offset = useRef(0);
+  const applyView = useCallback((data: PoolView) => {
+    if (data.serverNow !== undefined) offset.current = data.serverNow - Date.now();
+    setView((old) => {
+      if (
+        !old ||
+        old.pool?.id !== data.pool?.id ||
+        old.pool?.revision !== data.pool?.revision ||
+        old.mine !== data.mine
+      )
+        return data;
+      const sameMatch = JSON.stringify(old.match) === JSON.stringify(data.match);
+      if (
+        sameMatch &&
+        old.inactive === data.inactive &&
+        old.ready === data.ready &&
+        JSON.stringify(old.dispatch) === JSON.stringify(data.dispatch)
+      )
+        return old;
+      // Another rider receiving an offer must never reset active playback.
+      return {
+        ...data,
+        pool: old.pool,
+        match: sameMatch ? old.match : data.match,
+        excluded: old.excluded,
+        owned: old.owned,
+      };
+    });
+  }, []);
   const [offline, setOffline] = useState('');
   const [stored, mark] = useState(true);
   const [dismissed, dismiss] = useState<string[]>(() => read(key + '-finished', [], true));
@@ -72,21 +101,18 @@ export function useAssignment(key: string) {
       if (!response.ok) throw Error('Pool offline. Check the RouteX server.');
       const data: PoolView = await response.json();
       if (ticket !== seq.current) return;
-      setView((old) =>
-        old &&
-        old.pool?.id === data.pool?.id &&
-        old.pool?.revision === data.pool?.revision &&
-        old.mine === data.mine &&
-        old.ready === data.ready &&
-        JSON.stringify(old.match) === JSON.stringify(data.match)
-          ? old
-          : data,
-      );
+      applyView(data);
       setOffline('');
     } catch (err) {
       if (ticket === seq.current) setOffline(message(err));
     }
-  }, [riderKey]);
+  }, [riderKey, applyView]);
+  const expiresAt = match?.ticket?.expiresAt;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = setTimeout(refresh, Math.max(0, expiresAt - Date.now() - offset.current + 40));
+    return () => clearTimeout(timer);
+  }, [expiresAt, refresh]);
   useEffect(() => {
     refresh();
     const id = window.setInterval(() => {
@@ -143,7 +169,7 @@ export function useAssignment(key: string) {
       if (!response.ok) throw Error(data.error ?? 'Unable to update the delivery pool.');
       if (command.action === 'online' || command.action === 'offline')
         rememberOnline(riderKey, command.action === 'online');
-      setView(data);
+      applyView(data);
       setOffline('');
     } finally {
       posting.current = false;
@@ -197,6 +223,14 @@ export function useAssignment(key: string) {
     excluded: view?.excluded,
     match,
     ready: view?.ready ?? 0,
+    inactive: !!view?.inactive,
+    dispatch: view?.dispatch,
+    offset: offset.current,
+    deadline: {
+      ticket: match?.ticket,
+      offset: offset.current,
+      warning: view?.dispatch?.warningSeconds ?? 10,
+    },
     availability,
     another,
     send,

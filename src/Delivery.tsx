@@ -1,3 +1,4 @@
+import { useOfferTime, NextOffer, type Deadline } from './Offers.tsx';
 import { useState, type FormEvent } from 'react';
 import {
   Radio,
@@ -80,8 +81,12 @@ export function WarehousePanel({
   upload,
   details,
   readyRiders,
+  dispatch,
+  pending,
 }: {
   readyRiders: number;
+  dispatch: () => void;
+  pending: number;
   pool?: Pool | null;
   missing: number;
   ready: boolean;
@@ -93,7 +98,7 @@ export function WarehousePanel({
   const summary = pool && poolTotals(pool);
   const live = pool?.batches.filter((b) => !complete(b)) ?? [];
   return (
-    <section className="panel handoff" aria-label="Delivery pool">
+    <section className="panel handoff warehousePanel" aria-label="Delivery pool">
       <header>
         <Boxes />
         <h2>Delivery pool</h2>
@@ -130,10 +135,21 @@ export function WarehousePanel({
                   ? summary.returned + ' returned to the warehouse.'
                   : 'Every package has been delivered.'}
           </p>
-          <div className="fleetCount">
+          <button
+            className="activeBatch openDispatch"
+            onClick={dispatch}
+            aria-label="Dispatch overview"
+          >
             <Radio />
-            {readyRiders} {readyRiders === 1 ? 'rider' : 'riders'} available
-          </div>
+            <span>
+              <strong>Dispatch overview</strong>
+              <small>
+                {Math.max(0, readyRiders - pending)} available · {pending} pending{' '}
+                {pending === 1 ? 'offer' : 'offers'}
+              </small>
+            </span>
+            <ChevronRight />
+          </button>
           {pool.batches.length > 0 && (
             <button className="activeBatch" onClick={details}>
               <PackageCheck />
@@ -458,6 +474,9 @@ export function VehicleForm({
 export function PartnerPanel({
   profile,
   offer,
+  deadline,
+  inactive,
+  missLimit,
   choose,
   accept,
   reject,
@@ -470,6 +489,9 @@ export function PartnerPanel({
 }: {
   profile?: Rider;
   offer?: Offer;
+  deadline: Deadline;
+  inactive: boolean;
+  missLimit: number;
   choose: () => void;
   accept: () => void;
   reject: () => void;
@@ -480,22 +502,30 @@ export function PartnerPanel({
   plan?: () => void;
   disabled: boolean;
 }) {
+  const { display, expired } = useOfferTime(deadline);
   const canRetry = match?.canReview;
+  const standby = match?.standby && !offer;
   const held = match?.held[0];
-  const waiting = !!held && !offer && !available;
+  const waiting = !!held && !offer && !available && !standby;
   return (
-    <section className="panel handoff fleetPanel" aria-label="Batch matching" aria-live="polite">
+    <section className="panel handoff fleetPanel" aria-label="Batch matching">
       <header>
         <Package />
-        <h2>
+        <h2 aria-live="polite">
           {offer
-            ? 'Suggested batch'
+            ? 'Batch offer'
             : waiting
               ? 'One-trip priority'
               : profile
                 ? match
-                  ? 'No matching batch'
-                  : 'Offline'
+                  ? standby
+                    ? 'Waiting for an offer'
+                    : match.missed
+                      ? 'Offer expired'
+                      : 'No matching batch'
+                  : inactive
+                    ? 'Offers paused'
+                    : 'Offline'
                 : 'Find a batch'}
         </h2>
         {match && <span className="status">Online</span>}
@@ -503,13 +533,29 @@ export function PartnerPanel({
       {profile && !match ? (
         <>
           <p>
-            {profile.vehicle.name} · {kg(profile.vehicle.availableKg!)} available. Go online to
-            receive batch offers.
+            {inactive
+              ? 'You missed ' +
+                missLimit +
+                (missLimit === 1 ? ' offer.' : ' offers in a row.') +
+                ' Resume when you’re ready to deliver.'
+              : profile.vehicle.name +
+                ' · ' +
+                kg(profile.vehicle.availableKg!) +
+                ' available. Go online to receive batch offers.'}
           </p>
           <button className="primary" onClick={toggle}>
             <Radio />
-            Go online
+            {inactive ? 'Ready for deliveries' : 'Go online'}
           </button>
+        </>
+      ) : standby ? (
+        <>
+          <p>Another rider is reviewing an offer. We’ll check for your next match automatically.</p>
+          {canRetry && (
+            <button className="outline" onClick={retry}>
+              Review rejected batches
+            </button>
+          )}
         </>
       ) : waiting ? (
         <>
@@ -527,7 +573,7 @@ export function PartnerPanel({
           </div>
           <p>
             An available rider can take this batch in one trip. We’ll show split trips if all
-            eligible riders decline or become unavailable.
+            eligible riders decline, time out or become unavailable.
           </p>
           {match!.held.length > 1 && (
             <p>
@@ -539,7 +585,7 @@ export function PartnerPanel({
           )}
           {canRetry && (
             <button className="outline" onClick={retry}>
-              Review rejected batches
+              {match?.missed ? 'Review missed offers' : 'Review rejected batches'}
             </button>
           )}
           <button className="outline" onClick={choose}>
@@ -567,8 +613,12 @@ export function PartnerPanel({
               ? 'Stops within ' + Math.ceil(offer.span) + ' m of a central drop'
               : 'One delivery location'}
           </p>
+          {display}
+          {!!match?.missed && (
+            <small className="missNotice">Previous offer expired. Respond to stay available.</small>
+          )}
           {plan ? (
-            <button className="routeAction" onClick={plan} disabled={disabled}>
+            <button className="routeAction" onClick={plan} disabled={disabled || expired}>
               <Route />
               <span>
                 Plan multiple trips<small>Compare routes for {available} available packages</small>
@@ -579,14 +629,14 @@ export function PartnerPanel({
             <p>
               {match?.single
                 ? 'One trip covers this entire batch.'
-                : 'Packages stay available until you accept.'}
+                : 'Only you can accept this offer.'}
             </p>
           )}
           <div className="offerActions">
-            <button className="outline" disabled={disabled} onClick={reject}>
+            <button className="outline" disabled={disabled || expired} onClick={reject}>
               Reject
             </button>
-            <button className="primary" disabled={disabled} onClick={accept}>
+            <button className="primary" disabled={disabled || expired} onClick={accept}>
               <Check />
               Accept batch
             </button>
@@ -595,13 +645,15 @@ export function PartnerPanel({
       ) : (
         <>
           <p>
-            {canRetry
-              ? 'You’ve reviewed the matching batches. Reopen them or choose another vehicle.'
-              : !available
-                ? 'No packages are available. Suggestions refresh when the warehouse adds packages or a rider releases a batch.'
-                : !profile
-                  ? 'Choose your vehicle and available capacity. RouteX groups nearby deliveries for you.'
-                  : 'None of the available packages fit your capacity. Try a larger vehicle or wait for new packages.'}
+            {match?.missed
+              ? 'We’ll look for a different match. You can also review missed offers.'
+              : canRetry
+                ? 'You’ve reviewed the matching batches. Reopen them or choose another vehicle.'
+                : !available
+                  ? 'No packages are available. Suggestions refresh when the warehouse adds packages or a rider releases a batch.'
+                  : !profile
+                    ? 'Choose your vehicle and available capacity. RouteX groups nearby deliveries for you.'
+                    : 'None of the available packages fit your capacity. Try a larger vehicle or wait for new packages.'}
           </p>
           {plan && (
             <button className="routeAction" onClick={plan}>
@@ -612,7 +664,7 @@ export function PartnerPanel({
           )}
           {canRetry && profile && (
             <button className="primary" onClick={retry}>
-              Review rejected batches
+              {match?.missed ? 'Review missed offers' : 'Review rejected batches'}
             </button>
           )}
           <button className={canRetry ? 'compareLink' : 'primary'} onClick={choose}>
@@ -637,6 +689,7 @@ export function DeliveryPanel({
   report,
   priority,
   moreTrips,
+  deadline,
   confirm,
   another,
 }: {
@@ -647,6 +700,7 @@ export function DeliveryPanel({
   report: () => void;
   priority: () => void;
   moreTrips: boolean;
+  deadline: Deadline;
   confirm: () => void;
   another: () => void;
 }) {
@@ -749,7 +803,9 @@ export function DeliveryPanel({
           <ChevronRight />
         </button>
       )}
-      {done ? (
+      {done && deadline.ticket ? (
+        <NextOffer deadline={deadline} review={another} planned={moreTrips} />
+      ) : done ? (
         <button className="outline" onClick={another}>
           {moreTrips ? 'Review remaining trips' : 'Find another batch'} <ArrowRight />
         </button>
